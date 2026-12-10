@@ -280,6 +280,7 @@ struct BenchConfig {
     mfxU16 lowPower;   // MFX_CODINGOPTION_UNKNOWN / ON / OFF
     int numFrames;
     const char *dumpHevcPath; // optional
+    int copyTrial = 0; // 1 = row-first ABBA, 2 = plane-first BAAB
 };
 
 struct BenchResult {
@@ -563,6 +564,13 @@ static BenchResult RunEncodeTest(const BenchConfig &cfg) {
     int inFlight = 0;
     double copyTotalMs = 0.0;
 
+    using Clock = std::chrono::steady_clock;
+    struct Sample {
+        int count = 0;
+        Clock::duration map{}, copy{}, unmap{};
+    };
+    Sample samples[2]{};
+
     auto consumeHead = [&]() -> mfxStatus {
         auto &slot = tasks[head];
         mfxStatus s = MFXVideoCORE_SyncOperation(session, slot.syncp, 60000);
@@ -634,18 +642,46 @@ static BenchResult RunEncodeTest(const BenchConfig &cfg) {
         const auto &sy = srcY[f & 3];
         const auto &suv = srcUV[f & 3];
         mfxU32 pitch = surf->Data.Pitch;
-        for (uint32_t row = 0; row < H; ++row) {
-            std::memcpy(surf->Data.Y + row * pitch, sy.data() + row * W, W);
+        const auto mapped = cfg.copyTrial ? Clock::now() : Clock::time_point{};
+        const int block = (f / 16) % 4;
+        const bool plane = cfg.copyTrial && ((block == 1 || block == 2) != (cfg.copyTrial == 2));
+        if (cfg.copyTrial && pitch != W) {
+            std::printf("Copy comparison requires packed pitch, got %u\n", pitch);
+            surf->FrameInterface->Unmap(surf);
+            surf->FrameInterface->Release(surf);
+            failed = true;
+            break;
         }
-        for (uint32_t row = 0; row < H / 2; ++row) {
-            std::memcpy(surf->Data.UV + row * pitch, suv.data() + row * W, W);
+        if (plane) {
+            std::memcpy(surf->Data.Y, sy.data(), sy.size());
+            std::memcpy(surf->Data.UV, suv.data(), suv.size());
+        } else {
+            for (uint32_t row = 0; row < H; ++row) {
+                std::memcpy(surf->Data.Y + row * pitch, sy.data() + row * W, W);
+            }
+            for (uint32_t row = 0; row < H / 2; ++row) {
+                std::memcpy(surf->Data.UV + row * pitch, suv.data() + row * W, W);
+            }
         }
+        const auto copied = cfg.copyTrial ? Clock::now() : Clock::time_point{};
         surf->Data.TimeStamp = static_cast<mfxU64>(f) * 1500; // 90kHz / 60fps = 1500 ticks
 
         if (needVplRelease) {
-            surf->FrameInterface->Unmap(surf);
+            sts = surf->FrameInterface->Unmap(surf);
+            if (sts != MFX_ERR_NONE) {
+                surf->FrameInterface->Release(surf);
+                failed = true;
+                break;
+            }
         }
         auto tCopy1 = std::chrono::steady_clock::now();
+        if (cfg.copyTrial && f >= 64) {
+            auto &sample = samples[plane];
+            ++sample.count;
+            sample.map += mapped - tCopy0;
+            sample.copy += copied - mapped;
+            sample.unmap += tCopy1 - copied;
+        }
         copyTotalMs += std::chrono::duration<double, std::milli>(tCopy1 - tCopy0).count();
 
         auto &slot = tasks[tail];
@@ -713,6 +749,16 @@ static BenchResult RunEncodeTest(const BenchConfig &cfg) {
     MFXUnload(loader);
 
     res.ok = !failed && (res.encodedPackets == cfg.numFrames) && (res.totalBytes > 0);
+    if (cfg.copyTrial && res.ok) {
+        for (int i = 0; i < 2; ++i) {
+            const auto &s = samples[i];
+            auto us = [&](Clock::duration d) {
+                return std::chrono::duration<double, std::micro>(d).count() / s.count;
+            };
+            std::printf("trial=%d %s n=%d mean us map=%.1f copy=%.1f unmap=%.1f\n",
+                        cfg.copyTrial, i ? "plane" : "row", s.count, us(s.map), us(s.copy), us(s.unmap));
+        }
+    }
     res.lastSts = sts;
     return res;
 }
@@ -733,7 +779,7 @@ static void PrintBenchResult(const BenchConfig &cfg, const BenchResult &r) {
                 r.lastSts, StatusStr(r.lastSts));
 }
 
-int main() {
+int main(int argc, char **argv) {
     auto dxgi = EnumerateDxgi();
     auto vpls = EnumerateVpl();
 
@@ -749,6 +795,23 @@ int main() {
         }
         return 0xFFFFFFFF;
     };
+
+    if (argc == 2 && std::strcmp(argv[1], "--copy-trial") == 0) {
+        int runs = 0;
+        for (const auto &v : vpls) {
+            if (!v.encHevc) continue;
+            for (int trial : {1, 2}) {
+                BenchConfig c{"mapped NV12 copy", v.luid64, {}, findDxgiForLuid(v.luid64),
+                              true, MemMode::VplInternalVidMem, MFX_CODINGOPTION_ON, 320, nullptr, trial};
+                std::memcpy(c.rawLuid, v.rawLuid, 8);
+                const auto r = RunEncodeTest(c);
+                PrintBenchResult(c, r);
+                if (!r.ok || r.verifiedD3DLuid != v.luid64) return 1;
+                ++runs;
+            }
+        }
+        return runs ? 0 : 1;
+    }
 
     std::printf("\n=== 3. Multi-Adapter HEVC 2560x1440@60 ICQ=28 TU4 B=2 NV12 Matrix ===\n");
     for (const auto &v : vpls) {
