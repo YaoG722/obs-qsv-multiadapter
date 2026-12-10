@@ -14,6 +14,9 @@
 
 - [x] 2.5 Represent busy slots by their accepted sync point. Restrict packet synchronization to the FIFO head and verify decode order, BUSY handling, and failure cleanup.
 
+- [x] 2.6 Measure mapped NV12 row/plane copies on both adapters, check OBS readback and packet delivery, and record the production-path decision in research section 11.
+- [x] 2.7 Separate media decoding from live OBS measurements and verify Release, host, recording and replay outputs; report render and encoding lag independently.
+
 ## Future decisions outside this iteration
 
 - Propose a user-coordinated game or 3DMark test only if a concrete performance decision needs whole-system evidence. Define the workload, controls, metrics, and interpretation limits before running it.
