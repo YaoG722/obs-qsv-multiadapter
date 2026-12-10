@@ -71,7 +71,7 @@ data/locale/
   3. **Tier 3（显式失败）**：命中 >1 个同型号唯一物理 LUID（歧义）、唯一命中卡不支持目标 Codec 或 0 个（移除/禁用） -> 通过 `obs_encoder_set_last_error()` 返回明确错误，**绝不静默切换至其他 GPU 型号**。
 - **双向绑定验证（B3）**：
   - `D3D11CreateDevice(selectedAdapter, D3D_DRIVER_TYPE_UNKNOWN, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, ...)` 创建后，反向通过 `IDXGIDevice->GetAdapter()->GetDesc()` 核验 LUID，并启用 `ID3D10Multithread::SetMultithreadProtected(TRUE)`。
-  - 同时校验 `MFXCreateSession`、`MFXVideoCORE_SetHandle` 返回值，并通过 `MFXVideoCORE_GetHandle` 核对绑定句柄及 `MFXQueryPlatform` / `MFXQueryVersion` 核对目标 `DeviceId` 与 API 版本；在真机集成测试中进一步结合 GPU 引擎活动与 OBS 日志验证真实编码归属，不把 D3D11 对象创建成功本身等同于 VPL 执行归属证据。
+  - 同时校验 `MFXCreateSession`、`MFXVideoCORE_SetHandle` 返回值，并通过 `MFXVideoCORE_QueryPlatform` / `MFXQueryVersion` 核对目标 `DeviceId` 与 API 版本；在真机集成测试中进一步结合 GPU 引擎活动与 OBS 日志验证真实编码归属，不把 D3D11 对象创建成功本身等同于 VPL 执行归属证据。
 
 ### Decision 4: 帧格式、参数协商、码流头与缓冲安全
 

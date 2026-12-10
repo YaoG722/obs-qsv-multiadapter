@@ -62,5 +62,5 @@
 系统 SHALL 在完成图形设备与编码会话绑定后双向核验二者归属同一目标物理适配器，并在日志中输出所选实现信息、API 版本、平台信息与设备绑定结果。
 
 #### Scenario: Reject mismatched session and graphics device binding
-- **WHEN** 创建的 D3D11 设备反查到的适配器 LUID 或 VPL 会话句柄/平台属性与目标物理 Intel GPU 不一致
+- **WHEN** 创建的 D3D11 设备反查到的适配器 LUID 或 VPL SetHandle 状态、会话版本或平台属性与目标物理 Intel GPU 不一致
 - **THEN** 编码器初始化 MUST 中止并清理已分配资源，返回明确错误而不继续编码

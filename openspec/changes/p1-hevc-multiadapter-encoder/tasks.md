@@ -13,7 +13,7 @@
 
 ## 3. 现代 VPL 2.x HEVC 编码后端 (`vpl-hevc-encoding`)
 
-- [x] 3.1 实现 `src/vpl-encoder.hpp/.cpp` 会话绑定与分路径生命周期：每实例独立创建 `ID3D11Device`/`ID3D11DeviceContext`（`D3D11_CREATE_DEVICE_VIDEO_SUPPORT` + `SetMultithreadProtected(TRUE)`）、双向绑定核验（反向查 D3D11 LUID + 检查 `MFXVideoCORE_SetHandle` / `GetHandle` / `QueryPlatform` / `QueryVersion`）、RAII 部分初始化/重试清理、区分普通停止 / `m_fatalError` 快速销毁（不二次 60s 等待、不冗余 drain）/ 独立测试 `Drain()`，并通过 **>= 25 轮包含实际编码帧与返回值/非零包长校验的重复启停测试** 验证句柄与静置内存平稳
+- [x] 3.1 实现 `src/vpl-encoder.hpp/.cpp` 会话绑定与分路径生命周期：每实例独立创建 `ID3D11Device`/`ID3D11DeviceContext`（`D3D11_CREATE_DEVICE_VIDEO_SUPPORT` + `SetMultithreadProtected(TRUE)`）、双向绑定核验（反向查 D3D11 LUID + 检查 `MFXVideoCORE_SetHandle` / `QueryPlatform` / `QueryVersion`）、RAII 部分初始化/重试清理、区分普通停止 / `m_fatalError` 快速销毁（不二次 60s 等待、不冗余 drain）/ 独立测试 `Drain()`，并通过 **>= 25 轮包含实际编码帧与返回值/非零包长校验的重复启停测试** 验证句柄与静置内存平稳
 - [x] 3.2 实现 HEVC SDR NV12 参数配置与有界协商：`CBR`/`VBR`/`CQP`/`ICQ`、`TU1`–`TU7`、`keyint_sec`（`0`->240）、`bframes`（含 `0/2/3` 与 `MFX_B_REF_PYRAMID`）、`low_power`（`auto`/`on`/`off`）、`latency`（`ultra-low` 下 `AsyncDepth=1`、`low`、`normal`）、仅针对配置错误的干净关闭再重试逻辑、拒绝 `MFX_WRN_PARTIAL_ACCELERATION` 或静默 RC/Codec/格式/分辨率变更、SDR 色彩 VUI、无条件设置 `IdrInterval=1`、分别缓存 `VPS`/`SPS`/`PPS` 与 `repeat_headers`（`RepeatPPS=ON` + 按缺失项逐一补齐且保持 `AUD -> VPS -> SPS -> PPS` 顺序）
 - [x] 3.3 实现 `MFXMemory_GetSurfaceForEncode`（含超时/背压检查）+ `Map(MFX_MAP_WRITE)`/`Unmap`/`Release` 按 Y/UV 独立 `linesize` 与 VPL `Pitch` 拷贝、`CropW`/`CropH` 对齐、`DataOffset`/`DataLength` 读取、`BufferSizeInKB * 1000 * max(1, BRCParamMultiplier)` 初始化与仅在空闲槽位扩容的 `MFX_ERR_NOT_ENOUGH_BUFFER` 保护、有界 FIFO 待发包队列与独立输出缓冲、统一 `(status, syncp, input_accepted)` 状态机与剩余 60 秒无进展预算（`IN_EXECUTION` 不算进展且保护在途槽位）、90 kHz PTS/DTS 换算（含 `frame_rate_divisor`）；编写单元测试验证 `59.94 fps` 与 B 帧负初始 DTS 换算、解码序 DTS 单调与 1:1 PTS、缓冲扩容边界、AUD 安全 IDR 注入及剩余预算/致命清理逻辑
 - [x] 3.4 在本机双卡环境运行严格后端验收矩阵（**全部测试严格校验所有 VPL 返回值、非零 `DataLength` 及独立解码**）：覆盖 Arc B580 与 UHD 770 两卡、全部 4 种 RC（`CBR`/`VBR`/`CQP`/`ICQ`）、默认 `CBR` + `LowPower`/LookAhead 协商后实际生效值、`bframes=0/2/3`、`latency=ultra-low (AsyncDepth=1)/low/normal`、非整数帧率（`59.94 fps`）与缩放分辨率、跨 >= 2–3 个 GOP 的 `repeat_headers`（验证从第 2/3 个 IDR 起独立解码及 AUD 顺序完好）、以及错误状态/正常停止/重启行为
@@ -31,3 +31,10 @@
 ## Workflow follow-up
 
 - 完成全部 P1 任务并验收通过后，按需决定是否推进 P1.5（P010/HDR10、ROI、AVC/AV1），并在完成 OpenSpec 归档后经用户确认 Squash Merge 至 `main`。
+
+## 5. 独立复核修订
+
+- [ ] 5.1 保存基准 SHA、双卡 GetHandle 探针及所有权证据；移除生产回读，构建并验证两张目标卡的绑定、编码和启停。
+- [ ] 5.2 验证生效的有符号设置、合法高码率与默认值；逐项拒绝高位深 SDR、8-bit HDR 和未知 PTS/DTS，覆盖正常 B 帧负 DTS。
+- [ ] 5.3 采样错误显式失败，区分 80 轮观察与验收；验证 MP4 全轨时间戳、逐轨时长和解码，以及合并握手数据与优化模式下的隔离门禁。
+- [ ] 5.4 在 Portable GUI 保存首次预选并重启核对；记录制品、严格校验和复审状态。

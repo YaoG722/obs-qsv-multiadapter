@@ -85,3 +85,10 @@
 #### Scenario: Repeated real OBS replay buffer start/stop soak
 - **WHEN** 在单个隔离 Portable OBS 33.0.3 进程中连续执行不少于 50 次实际编码/回放启停与保存重启循环，并与未加载本插件的纯净官方 OBS 33.0.3 在同条件下对照
 - **THEN** 暖机完成后及等时静置观测（`+15s`）下，本插件相对纯净官方 OBS 33.0.3 基线 MUST 未检测到持续性额外句柄增长（注：纯净官方 OBS 33.0.3 上游 `libobs/obs-output.c` `end_data_capture_thread` 在每次停止输出时会自带约 `+2 handles/cycle` 即 `+1 Event + +1 Thread` 基线，验收应区分上游 OBS 基线与插件自身增量而非将整进程基线误标为平稳），存活线程数与静置私有内存 MUST 无持续线性增长，独立后端 `NO-DRAIN`/`WITH-DRAIN` 及部分初始化失败路径句柄增量 MUST 为 `0` 且延长等时静置下无持续内存泄漏，重启后首个关键帧及音画同步正常
+
+### Requirement: Validate active numeric settings and packet timestamps
+The encoder SHALL validate active numeric settings before narrowing, preserve inactive settings compatibility, and reject output carrying MFX_TIMESTAMP_UNKNOWN in either timestamp.
+
+#### Scenario: Invalid active setting or missing timestamp
+- **WHEN** an active CBR/VBR bitrate is outside 50–200000 Kbps or a synchronized packet lacks PTS or DTS
+- **THEN** the encoder SHALL report a failure without returning fabricated output. Valid high bitrates SHALL use a nonzero BRC multiplier and valid negative reorder DTS SHALL be preserved.

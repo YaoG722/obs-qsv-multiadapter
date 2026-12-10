@@ -110,6 +110,8 @@ endif()
 
 if(BUILD_TESTS)
   enable_testing()
+  add_executable(qsv_ma_handle_probe EXCLUDE_FROM_ALL experiments/vpl-probe/get_handle_probe.cpp)
+  target_link_libraries(qsv_ma_handle_probe PRIVATE qsv_ma_core)
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit_tests.cpp")
     add_executable(qsv_ma_unit_tests tests/unit_tests.cpp)
     target_compile_options(qsv_ma_unit_tests PRIVATE /W4 /EHsc /utf-8)
