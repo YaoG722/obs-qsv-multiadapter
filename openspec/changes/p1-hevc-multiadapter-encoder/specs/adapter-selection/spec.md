@@ -51,11 +51,11 @@
 - **THEN** 系统 MUST 直接返回明确错误，绝不因先按 Codec 过滤而误触发 Tier 2 重匹配到其他物理卡
 
 #### Scenario: Tier 2 unique physical model re-match after PCI address shift
-- **WHEN** 已保存的精确 PCI BDF 未命中，但按去重物理 LUID 统计，当前系统中仅唯一存在 1 张匹配已保存硬件型号（`VendorID:DeviceID:SubSysID`，无有效 SubSys 时为 `VendorID:DeviceID`）且支持目标 Codec 的物理 Intel GPU
+- **WHEN** 已保存的精确 PCI BDF 未命中，但在按 Codec 过滤前按去重物理 LUID 统计，当前系统中仅唯一存在 1 张匹配已保存硬件型号（`VendorID:DeviceID:SubSysID`，无有效 SubSys 时为 `VendorID:DeviceID`）的物理 Intel GPU 且该卡支持目标 Codec
 - **THEN** 系统 SHALL 重新匹配该唯一同型号设备并继续初始化，同时在 OBS 日志中记录 `WARNING` 说明旧/新 PCI 地址变更
 
 #### Scenario: Tier 3 ambiguous or missing device fails explicitly
-- **WHEN** 精确 PCI BDF 未命中且去重物理 LUID 中存在多张同型号 GPU（无法消歧），或目标设备已被禁用/移除
+- **WHEN** 精确 PCI BDF 未命中且去重物理 LUID 中存在多张同型号 GPU（不因按 Codec 过滤而掩盖物理身份歧义），或目标设备已被禁用/移除/不支持目标 Codec
 - **THEN** 编码器初始化 MUST 失败，通过 OBS 错误接口向用户返回明确可操作的失败原因，并在日志中记录所请求的设备标识与当前可用设备摘要，绝不静默切换至其他 GPU
 
 ### Requirement: Verify actual encoder session and graphics device binding

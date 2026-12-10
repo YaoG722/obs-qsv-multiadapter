@@ -50,7 +50,7 @@ data/locale/
   初始化后**永不调用** `MFXCreateConfig` / `MFXSetConfigFilterProperty`（`libvpl` 源码证实 `m_configCtxList` 为累加不可移除）。
 - **并发与会话创建**：适配器枚举与 `MFXCreateSession(loader, implIdx, &session)` 共享 `VplRuntime` 互斥锁保护，且 `implIdx` 严格限定于该模块级 `mfxLoader` 快照内使用，不跨 Loader 持久化；会话创建后立即释放锁，编码过程完全无全局锁以支持多实例真并发。运行期硬件拓扑发生物理变化时明确要求重启 OBS，不引入热插拔框架。
 - **每实例独占资源与四类独立生命周期路径**：每个编码器实例通过 RAII（或等价确定性资源守卫）独占 `ComPtr<ID3D11Device>`、`ComPtr<ID3D11DeviceContext>`、`mfxSession`、任务环与码流缓冲，并严格区分：
-  1. **OBS 正常 `void destroy(data)`**：OBS 在停止输出时先断开视频连接再调用 `void destroy(data)`（`obs-encoder.c:412-450, 766-784`），没有向输出层交付任意尾包的公开契约。`destroy` 仅负责资源收尾：对剩余在途 `syncp` 执行有界清理等待（不尝试回传 OBS 包）-> `MFXVideoENCODE_Close` -> `MFXClose` -> `d3dCtx.Reset()` -> `d3dDev.Reset()`。
+  1. **OBS 正常 `void destroy(data)`**：OBS 在停止输出时先断开视频连接再调用 `void destroy(data)`（`obs-encoder.c:412-450, 766-784`），没有向输出层交付任意尾包的公开契约。`destroy` 仅负责资源收尾：在有界预算（1000 ms）内向 VPL 执行内部 `NULL` 表面 flush 并同步释放缓冲中的重排表面（丢弃字节、不回传 OBS 包；本机实测表明跳过此内部 flush 会导致 Intel VPL 2.15 驱动每次会话残留 `+1` 内核句柄，执行后为严格 `+0` 句柄/次）-> `MFXVideoENCODE_Close` -> `MFXClose` -> `d3dCtx.Reset()` -> `d3dDev.Reset()`。
   2. **致命错误/超时后销毁（`m_fatalError == true`）**：跳过冗余 EOS drain，且**绝不**在 `destroy` 中重新开启一轮 60 秒等待；直接按 VPL Close 生命周期执行 `MFXVideoENCODE_Close` -> `MFXClose` -> 释放 D3D11 资源，避免释放驱动仍引用的表面或内存。
   3. **部分初始化失败或配置重试**：经 RAII 逆序清理（若已 Init 则先 `MFXVideoENCODE_Close`，再 `MFXClose` 与 D3D11 释放），保证任意失败路径零泄漏。
   4. **独立后端测试 EOS Drain**：在 `VplEncoder` 中提供仅供独立后端测试/单元验证调用的显式 `Drain()` 接口（提交 `NULL` 表面直至 `MFX_ERR_MORE_DATA` 并同步全部在途任务），与 OBS `encode()`/`destroy()` 契约明确分离。
@@ -67,8 +67,8 @@ data/locale/
     - 当已保存设备当前不可用时，属性下拉框保留该键值并展示为 `[Unavailable] <saved_key>`，严禁被 `modified_callback` 或默认值静默覆盖。
 - **严格三层解析顺序（B3）**：
   1. **Tier 1（精确身份优先）**：先按 `Vendor + Device + SubSys + PCI BDF` 在全部已发现物理设备中查找精确匹配（**不先按 Codec 过滤**）。若该物理卡仍在但不支持目标 Codec（或 `Init` 失败），立即报错终止，绝不伪装为 BDF 漂移去匹配另一张卡。
-  2. **Tier 2（PCI 拓扑漂移唯一重匹配）**：仅当精确 BDF 未命中时，在去重物理 `LUID` 中查找匹配 `Vendor + Device + SubSys`（若 SubSys 为 0 则退化为 `Vendor + Device`）且支持目标 Codec 的候选；**仅当唯一存在 1 个物理 LUID** 时绑定并打印 `LOG_WARNING` 记录旧/新 PCI BDF。
-  3. **Tier 3（显式失败）**：命中 >1 个唯一物理 LUID（同型号多卡歧义）或 0 个（移除/禁用/不支持） -> 通过 `obs_encoder_set_last_error()` 返回明确错误，**绝不静默切换至其他 GPU 型号**。
+  2. **Tier 2（PCI 拓扑漂移唯一重匹配）**：仅当精确 BDF 未命中时，先在全部去重物理 `LUID` 中统计匹配 `Vendor + Device + SubSys`（若 SubSys 为 0 则退化为 `Vendor + Device`）的物理设备数量（**不先按 Codec 过滤，避免掩盖同型号多物理卡歧义**）；**仅当唯一存在 1 张同型号物理卡**且该卡支持目标 Codec 时，才绑定该卡并打印 `LOG_WARNING` 记录旧/新 PCI BDF。
+  3. **Tier 3（显式失败）**：命中 >1 个同型号唯一物理 LUID（歧义）、唯一命中卡不支持目标 Codec 或 0 个（移除/禁用） -> 通过 `obs_encoder_set_last_error()` 返回明确错误，**绝不静默切换至其他 GPU 型号**。
 - **双向绑定验证（B3）**：
   - `D3D11CreateDevice(selectedAdapter, D3D_DRIVER_TYPE_UNKNOWN, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, ...)` 创建后，反向通过 `IDXGIDevice->GetAdapter()->GetDesc()` 核验 LUID，并启用 `ID3D10Multithread::SetMultithreadProtected(TRUE)`。
   - 同时校验 `MFXCreateSession`、`MFXVideoCORE_SetHandle` 返回值，并通过 `MFXVideoCORE_GetHandle` 核对绑定句柄及 `MFXQueryPlatform` / `MFXQueryVersion` 核对目标 `DeviceId` 与 API 版本；在真机集成测试中进一步结合 GPU 引擎活动与 OBS 日志验证真实编码归属，不把 D3D11 对象创建成功本身等同于 VPL 执行归属证据。
@@ -85,13 +85,14 @@ data/locale/
   - `IOPattern = MFX_IOPATTERN_IN_VIDEO_MEMORY`；每帧调用 `MFXMemory_GetSurfaceForEncode(session, &surf)` -> `Map(MFX_MAP_WRITE)` -> 拷贝 -> `Unmap` -> `EncodeFrameAsync` -> `Release`。严格检查每一步返回值（含内部表面分配背压/超时），任何步骤失败均按 RAII 释放已获取表面，不泄漏不忽略。
 - **参数默认值与有界配置协商（S2）**：
   - 通用默认值对齐官方 `obs-qsv11.c:163-183`（`CBR`, `5000/6000 Kbps`, `TU4`, `profile=main`, `keyint_sec=0`->240, `latency=normal`, `bframes=3`, `repeat_headers=false`），扩展项 `low_power` 默认 `"auto"`。
-  - 仅在明确属于配置不支持的返回码（如 `MFX_ERR_UNSUPPORTED` / `MFX_ERR_INVALID_VIDEO_PARAM`）时，针对 `low_power="auto"`（优先 `ON` -> 失败回退 `UNKNOWN`）或 `CBR`/`VBR` 下 `LookAheadDepth`（30/60 -> 失败置 `0` 交由驱动默认）执行**有界配置重试**，不把所有 `Query`/`Init` 错误一概归因于 LA 或 LowPower。
+  - 仅在明确属于配置不支持的返回码（如 `MFX_ERR_UNSUPPORTED` / `MFX_ERR_INVALID_VIDEO_PARAM`，以及限定于 `LookAheadDepth > 0` 路径下的 Intel Arc 驱动已知特例 `MFX_ERR_NULL_PTR (-2)`）时，针对 `low_power="auto"`（优先 `ON` -> 失败回退 `UNKNOWN`）或 `CBR`/`VBR` 下 `LookAheadDepth`（30/60 -> 失败置 `0` 交由驱动默认）执行**有界配置重试**，不把所有 `Query`/`Init` 错误一概归因于 LA 或 LowPower。
   - 重试前必须保留原始请求参数并确保编码器处于已关闭干净状态再重新 `Query -> Init -> GetVideoParam`。
   - **严格拒绝静默退化**：若驱动返回 `MFX_WRN_PARTIAL_ACCELERATION`，或经 `GetVideoParam` 回读发现驱动擅自变更了 Codec、RateControl、像素格式或分辨率，则拒绝启动并报错，绝不伪装为正常独立硬件编码；对于允许的驱动调优项（如 `LowPower` 或 `LookAheadDepth` 覆盖），记录 `LOG_WARNING` 输出请求值与最终生效值后继续。
 - **码流头与 `repeat_headers`（Q2）**：
-  - 初始化后通过 `MFXVideoENCODE_GetVideoParam` + `MFX_EXTBUFF_CODING_OPTION_VPS` + `MFX_EXTBUFF_CODING_OPTION_SPSPPS` 提取并拼接 `VPS + SPS + PPS` 作为 OBS `extra_data`。
+  - 初始化后通过 `MFXVideoENCODE_GetVideoParam` + `MFX_EXTBUFF_CODING_OPTION_VPS` + `MFX_EXTBUFF_CODING_OPTION_SPSPPS` 提取并分别缓存 `VPS`、`SPS`、`PPS` 及其拼接结果作为 OBS `extra_data`。
+  - HEVC **无条件设置 `IdrInterval = 1`**（即使 `repeat_headers == false`，亦对齐官方 QSV 保证正常录制与 Replay Buffer 产生周期性 IDR 关键帧）。
   - 经源码核实，`obs-ffmpeg-mux.c:371-377` 在 `obs_output_initialize_encoders` 之前通过 `obs_encoder_update` 写入 `repeat_headers`，因此 `create()` 可在初始化前正确读取。P1 不实现运行时 `update`/Reset，故运行期对已被其他输出共享的活动编码器动态切换 `repeat_headers` 明确不支持（文档化边界，不引入热 Reset）。
-  - 当 `repeat_headers == true` 时，设置 `IdrInterval = 1` 与 `mfxExtCodingOption2::RepeatPPS = MFX_CODINGOPTION_ON`；输出 IDR 包时解析 Annex-B 起始码（`00 00 01` / `00 00 00 01`）与 HEVC NAL 类型（`(hdr >> 1) & 0x3F`）：若已包含 VPS(32)/SPS(33)/PPS(34) 则不重复注入；若缺失则将缓存的 `VPS+SPS+PPS` 插入在**前置 AUD（NAL 类型 35，如有）之后**、首个切片之前，确保不破坏 Annex-B NAL 顺序。
+  - 当 `repeat_headers == true` 时，同时设置 `mfxExtCodingOption2::RepeatPPS = MFX_CODINGOPTION_ON`；输出 IDR 包时逐一解析 Annex-B 起始码（`00 00 01` / `00 00 00 01`）与 HEVC NAL 类型（`(hdr >> 1) & 0x3F`），**分别检测 VPS(32)、SPS(33)、PPS(34) 的存在性，仅补齐缺失的参数集**（避免部分参数集已存在时整组重复注入），并保持 `AUD(35，如有) -> VPS -> SPS -> PPS -> 切片/其他 NAL` 的合法 Annex-B 顺序。
 - **码流缓冲与扩容保护（B2）**：
   - 初始单槽容量：`std::max<size_t>(frame_nv12_bytes, (size_t)actual.mfx.BufferSizeInKB * 1000 * std::max<mfxU16>(1, actual.mfx.BRCParamMultiplier))`。
   - 仅当槽位处于**空闲且无在途 `syncp`** 时才允许在 `MFX_ERR_NOT_ENOUGH_BUFFER` 路径下翻倍扩容（检查 `mfxU32` 上限与 256 MiB OOM 保护及分配失败）；严禁触碰或扩容正在 `IN_EXECUTION` 的在途槽位缓冲。
@@ -106,13 +107,13 @@ data/locale/
 
 | VPL 返回状态 | `input_accepted` | 规范处理 |
 |---|---|---|
-| `MFX_ERR_NONE` / 正值非致命 `WRN`（非 `BUSY`） | 是 | 若 `syncp != nullptr` 入队任务环；按需同步队首已完成任务交付包 |
-| `MFX_ERR_MORE_DATA` | 是 | 输入已吸收、本次无新 `syncp`；若待发队列非空则吐出队首包，否则 `*received_packet = false` |
-| `MFX_ERR_MORE_SURFACE` | 是 | 当前表面已被编码器持有，释放本地引用并按正常管线继续 |
+| `MFX_ERR_NONE` | 是 | 若 `syncp != nullptr` 入队任务环；按需同步队首已完成任务交付包 |
+| `MFX_ERR_MORE_DATA` | 是 | 输入已吸收、本次无新 `syncp`（确认 `syncp == nullptr`）；若待发队列非空则吐出队首包，否则 `*received_packet = false` |
 | `MFX_WRN_DEVICE_BUSY` | **否** | **绝不重复视为新完成包**：① 若本次返回非空 `syncp`，先同步处理该 `syncp`；② 否则若任务环有最旧在途 `syncp`，用**剩余**无进展预算同步它（成功则入待发队列并重置无进展计时）；③ 若无在途 `syncp`，`Sleep(1)` 后重试本次输入，禁止忙等自旋 |
 | `MFX_ERR_NOT_ENOUGH_BUFFER` | **否** | 确认槽位空闲（非在途）后校验上限与内存分配、翻倍该槽缓冲并重试本次提交 |
+| `GetSurfaceForEncode` 返回 `MFX_ERR_ALLOC_TIMEOUT_EXPIRED` / `MFX_WRN_ALLOC_TIMEOUT_EXPIRED` 等暂时性表面背压 | **否** | 视作暂时性背压而非永久分配失败：优先同步最旧在途 `syncp` 释放内部表面，或在无在途任务时短暂休眠并计入同一剩余 60 秒无进展预算后重试 |
 | `SyncOperation` 返回 `MFX_WRN_IN_EXECUTION` | — | **不算前向进展**，从同一剩余 60 秒预算扣减；严禁释放、覆盖或扩容该在途槽位的 bitstream |
-| `MFX_ERR_DEVICE_LOST` / `DEVICE_FAILED` / `ABORTED` / `GPU_HANG` / 60 秒无进展超时 / 分配失败 | 终止 | 置 `m_fatalError = true`，记录详细 VPL 状态与适配器标识，调用 `obs_encoder_set_last_error()` 并返回 `false` |
+| 其他未知/未验证状态（含未知正值 warning）或 `MFX_ERR_DEVICE_LOST` / `DEVICE_FAILED` / `ABORTED` / `GPU_HANG` / 60 秒无进展超时 / 永久内存分配失败 | 终止 | 不对未知状态默认消耗输入或丢帧；一律置 `m_fatalError = true`，记录详细 VPL 状态与适配器标识，调用 `obs_encoder_set_last_error()` 并返回 `false` |
 
 - **异常与回放缓存边界说明（B2）**：
   - 60,000 ms 为插件在循环等待中的**剩余无进展等待预算**（对齐官方 OBS 保护长时回放免受短时负载尖峰误杀的耐心），**不是**针对底层内核驱动阻塞调用或 `Close()` 挂起的硬实时保证。

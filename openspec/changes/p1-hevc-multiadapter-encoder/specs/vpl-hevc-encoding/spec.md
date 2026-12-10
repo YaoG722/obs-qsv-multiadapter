@@ -47,8 +47,8 @@
 - **THEN** 输出码流 MUST 包含有效的 `VPS`/`SPS`/`PPS`、`DataOffset`/`DataLength` 准确切片、严格单调递增的解码序 DTS、与输入帧无重复缺失对应的 PTS（允许 B 帧负初始 DTS），且成片可独立无错解码
 
 #### Scenario: Muxer enables repeat_headers contract before encoder creation
-- **WHEN** OBS 输出层在编码器创建前将 `repeat_headers` 设为 `true` 且编码跨越至少 2–3 个 GOP
-- **THEN** 编码器 MUST 启用参数集重复并确保每个 IDR 关键帧均携带完整 `VPS`/`SPS`/`PPS`（若需注入则置于前导 AUD NAL 之后且不重复已有参数集），使解码器可从第 2/3 个 IDR 独立起播解码
+- **WHEN** 正常录制/回放保持 `repeat_headers=false` 或 OBS 输出层在编码器创建前将 `repeat_headers` 设为 `true` 且编码跨越至少 2–3 个 GOP
+- **THEN** 编码器 MUST 无条件设置 `IdrInterval=1` 保证周期性 IDR 关键帧；当 `repeat_headers=true` 时启用参数集重复并逐一检查每个 IDR 是否缺失 `VPS`/`SPS`/`PPS`，仅补齐缺失的参数集（保持 `AUD -> VPS -> SPS -> PPS` 顺序且不重复已有参数集），使解码器可从第 2/3 个 IDR 独立起播解码
 
 ### Requirement: Separate steady-state delivery, standalone EOS drain, and OBS stop semantics
 系统 SHALL 遵循 OBS 原生编码器接口契约：单次 `encode` 回调必须接收当次输入帧（或明确报错返回 `false`）并交付至多 1 个拥有独立有效生命周期的输出包；持续编码期间通过有界 FIFO 队列保证不丢弃已完成包，不声称在 OBS `void destroy` 中向输出交付尾部未吐出包。

@@ -2,33 +2,54 @@
 
 Standalone **OBS Studio 33+** hardware video encoder plugin for **Windows x64** that enables explicit, reliable Intel Quick Sync Video (QSV) GPU selection in multi-adapter Intel systems (e.g., Intel Arc dGPU rendering games & OBS + Intel UHD iGPU handling video encoding) using the modern **Intel VPL 2.x** API.
 
-> **Project Status**: Technical research, upstream/ecosystem source audits, and local dual-GPU hardware experiments (`Intel Arc B580` + `Intel UHD 770`, HAGS enabled) are complete. Entering OpenSpec formal design and P1 prototype implementation.
+> **Project Status**: **P1 (`obs_qsv_ma_hevc`, HEVC SDR NV12) implementation and isolated Portable OBS 33.0.3 verification are complete** (Draft PR #1 ready for code review; P1.5 and P3 real-game benchmarking follow after P1 review).
 
 ## Design Goals
 
-- **Independent & Coexisting**: Installed as a standalone OBS 33+ plugin with unique module/encoder IDs; coexists cleanly alongside official `obs-qsv11` (which continues serving same-GPU texture encoding) without modifying `libobs` or maintaining an OBS fork.
-- **Reliable Multi-Adapter Selection**: Enumerates real Intel VPL hardware implementations via `mfxExtendedDeviceId.DeviceLUID`, cross-joined to DXGI adapters (automatically filtering virtual display duplicates and software adapters). Persists hardware identity via `Vendor:Device:SubSys + PCI BDF` with safe unique-model re-matching on PCI shift, and **never** silently falls back to another GPU model.
-- **Modern VPL 2.x Backend**: Uses `MFX_IOPATTERN_IN_VIDEO_MEMORY` with VPL internal surface allocation (`MFXMemory_GetSurfaceForEncode` + `FrameInterface->Map/Unmap/Release`)—eliminating legacy external D3D11 allocators and delivering 1.5×–1.8× higher throughput than system-memory input on local hardware tests.
-- **Leak-Free Lifecycle**: Module-lifetime fixed-filter `mfxLoader` + per-encoder-instance `ID3D11Device` and `mfxSession`—empirically verified to yield `+0` OS handle growth and flat memory across repeated replay-buffer restart cycles.
-- **Workflow Preservation**: Preserves native OBS Game Capture, multi-track audio, `hybrid_mp4`, Replay Buffer, and Lua scripts (such as Smart Replay Mover) with HAGS enabled.
+- **Independent & Coexisting**: Installed as a standalone OBS 33+ plugin (`obs-qsv-multiadapter`, encoder ID `obs_qsv_ma_hevc`); coexists cleanly alongside official `obs-qsv11` (including same-process dual concurrent encoding) without modifying `libobs` or maintaining an OBS fork.
+- **Reliable Multi-Adapter Selection**: Enumerates real Intel VPL 2.x hardware implementations via `mfxExtendedDeviceId.DeviceLUID`, cross-joined to DXGI adapters and deduplicated by physical LUID (filtering virtual display duplicates and software adapters). Persists hardware identity via `Vendor:Device:SubSys + PCI BDF` with strict three-tier deterministic resolution, and **never** silently falls back to another GPU model.
+- **Modern VPL 2.x Backend**: Uses `MFX_IOPATTERN_IN_VIDEO_MEMORY` with VPL internal surface allocation (`MFXMemory_GetSurfaceForEncode` + `FrameInterface->Map/Unmap/Release`)—eliminating legacy external D3D11 allocators and delivering ~28 ms encoder startup and 2.2 ms median 1440p60 encode time on UHD 770 VDENC.
+- **Leak-Free Lifecycle**: Module-lifetime fixed-filter `mfxLoader` + per-encoder-instance `ID3D11Device` and `mfxSession` with bounded normal-close flush and fast fatal teardown—verified to contribute `0` handles/cycle in 25-cycle backend soaks and 52-cycle Portable OBS 33.0.3 Replay Buffer soaks.
+- **Workflow Preservation**: Preserves native OBS Game Capture, 4-track audio, `hybrid_mp4` Recording (`mp4_output`), Replay Buffer (`replay_buffer`), and shared-encoder concurrency with HAGS enabled.
 
 ## Repository Structure
 
 ```text
 obs-qsv-multiadapter/
-├── docs/research/          # Traceable research findings, source audits, and hardware benchmark records
+├── CMakeLists.txt          # Standalone Windows x64 plugin + unit/hardware test build
+├── src/                    # Plugin entry, VPL runtime/adapter resolution, VPL 2.x HEVC encoder, OBS adapter
+├── data/locale/            # en-US and zh-CN OBS localization strings
+├── tests/                  # Standalone unit tests and strict dual-GPU hardware verification matrix
+├── docs/research/          # Traceable research findings, source audits, and P1 verification report
 ├── experiments/vpl-probe/  # Reproducible standalone C++/VPL multi-adapter hardware probes
-├── openspec/               # Formal specifications, designs, engineering decisions, and change archives
-├── AGENTS.md               # Concise engineering rules for coding/review agents
+├── openspec/               # Formal specifications, designs, tasks, and engineering decisions
+├── AGENTS.md               # Concise durable engineering rules
 └── LICENSE                 # GNU General Public License v2.0 (SPDX: GPL-2.0-or-later)
 ```
 
-## Research & Evidence Base
+## Build & Isolated Test (Windows x64, MSVC + CMake + Ninja)
+
+Prerequisites (placed in gitignored `_refs/` and `_sandbox/`):
+- Pinned `intel/libvpl` (`ec718e8ede859f16d29c3cdeba3a3025031bc83d`, API 2.17) at `_refs/libvpl` (or `-DVPL_SOURCE_DIR=...`)
+- Pinned `obs-studio` `33.0.3` (`f2aa9ce69caa7239ef26660b5889de4f53d9880e`) headers at `_refs/obs-studio` (or `-DOBS_SOURCE_DIR=...`)
+- Matching `obs.lib` import library at `_sandbox/imports` (or `-DOBS_LIB_DIR=...`)
+
+```powershell
+cmake -S . -B _sandbox/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build _sandbox/build
+.\_sandbox\build\qsv_ma_unit_tests.exe
+.\_sandbox\build\qsv_ma_hw_tests.exe
+```
+
+Built OBS 33 plugin package is staged to `_sandbox/build/package/obs-qsv-multiadapter/` (`obs-qsv-multiadapter.dll` + `data/locale/*.ini`) for isolated deployment into `_sandbox/obs-portable/plugins/obs-qsv-multiadapter/`.
+
+## Research & Verification Evidence
 
 - [01. Local Environment & OBS 33.0.3 Baseline](docs/research/01-environment-and-baseline.md)
 - [02. Ecosystem, Upstream OBS & Third-Party Code Audit](docs/research/02-ecosystem-and-code-audit.md)
 - [03. Isolated Multi-Adapter VPL Hardware Experiments](docs/research/03-experiments-and-findings.md)
 - [04. Architecture Options, Trade-Offs & Roadmap](docs/research/04-architecture-options-and-roadmap.md)
+- [05. P1 Implementation & Verification Report](docs/research/05-p1-verification-report.md)
 
 ## License & Third-Party Dependency Compatibility
 
