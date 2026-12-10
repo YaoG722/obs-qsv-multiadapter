@@ -619,16 +619,6 @@ bool VplEncoder::CreateAndVerifySession(const AdapterInfo &adapter, std::string 
 		return false;
 	}
 
-	mfxHDL boundHandle = nullptr;
-	st = MFXVideoCORE_GetHandle(m_session, MFX_HANDLE_D3D11_DEVICE, &boundHandle);
-	if (st != MFX_ERR_NONE || boundHandle != m_d3dDevice.Get()) {
-		if (errOut) {
-			*errOut = "MFXVideoCORE_GetHandle verification failed (status=" +
-				  std::string(MfxStatusToString(st)) + ")";
-		}
-		return false;
-	}
-
 	mfxVersion ver{};
 	st = MFXQueryVersion(m_session, &ver);
 	if (st != MFX_ERR_NONE || ver.Major < 2) {
@@ -685,6 +675,23 @@ bool VplEncoder::NegotiateAndInitEncoder(const EncoderConfig &config, std::strin
 			*errOut = "Invalid video frame rate (fpsNum/fpsDen must be non-zero)";
 		return false;
 	}
+
+	auto inRange = [&](const char *name, int64_t value, int64_t low, int64_t high) {
+		if (value >= low && value <= high)
+			return true;
+		if (errOut)
+			*errOut = std::string(name) + " must be in [" + std::to_string(low) + ", " +
+				  std::to_string(high) + "], got " + std::to_string(value);
+		return false;
+	};
+	const bool bitrateMode = config.rateControl == RateControlMode::CBR ||
+				 config.rateControl == RateControlMode::VBR;
+	if ((bitrateMode && !inRange("bitrate", config.targetBitrateKbps, 50, 200000)) ||
+	    (config.rateControl == RateControlMode::VBR && !inRange("max_bitrate", config.maxBitrateKbps, 50, 200000)) ||
+	    (config.rateControl == RateControlMode::CQP && !inRange("cqp", config.cqp, 1, 51)) ||
+	    (config.rateControl == RateControlMode::ICQ && !inRange("icq_quality", config.icqQuality, 1, 51)) ||
+	    !inRange("keyint_sec", config.keyintSec, 0, 20) || !inRange("bframes", config.bframes, 0, 3))
+		return false;
 
 	const mfxU16 reqRateControl = MapRateControl(config.rateControl);
 	const mfxU16 reqLowPower = [&]() -> mfxU16 {
@@ -762,7 +769,7 @@ bool VplEncoder::NegotiateAndInitEncoder(const EncoderConfig &config, std::strin
 		params.mfx.NumSlice = 0;
 		params.mfx.IdrInterval = 1;
 		params.mfx.GopPicSize = gopPicSize;
-		params.mfx.GopRefDist = static_cast<mfxU16>(std::min<uint16_t>(config.bframes, 3) + 1);
+		params.mfx.GopRefDist = static_cast<mfxU16>(config.bframes + 1);
 		params.mfx.LowPower = spec.lowPower;
 		params.mfx.RateControlMethod = reqRateControl;
 
@@ -779,45 +786,31 @@ bool VplEncoder::NegotiateAndInitEncoder(const EncoderConfig &config, std::strin
 		params.mfx.FrameInfo.Height = static_cast<mfxU16>(Align16(config.height));
 
 		switch (reqRateControl) {
-		case MFX_RATECONTROL_CBR: {
-			const uint32_t target = std::max<uint32_t>(50, config.targetBitrateKbps);
-			const uint32_t bufKB = std::max<uint32_t>(1, (target / 8u) * 2u);
-			const uint32_t initDelayKB = std::max<uint32_t>(1, bufKB / 2u);
-			uint32_t maxField = std::max<uint32_t>({target, bufKB, initDelayKB});
-			mfxU16 mult = 1;
-			if (maxField > 65535u)
-				mult = static_cast<mfxU16>((maxField + 65534u) / 65535u);
-			params.mfx.BRCParamMultiplier = mult;
-			params.mfx.TargetKbps = static_cast<mfxU16>(target / mult);
-			params.mfx.BufferSizeInKB = static_cast<mfxU16>(bufKB / mult);
-			params.mfx.InitialDelayInKB = static_cast<mfxU16>(initDelayKB / mult);
-			break;
-		}
+		case MFX_RATECONTROL_CBR:
 		case MFX_RATECONTROL_VBR: {
-			const uint32_t target = std::max<uint32_t>(50, config.targetBitrateKbps);
-			const uint32_t maxB = std::max<uint32_t>(target, config.maxBitrateKbps);
-			const uint32_t bufKB = std::max<uint32_t>(1, (target / 8u) * 2u);
-			const uint32_t initDelayKB = std::max<uint32_t>(1, target / 8u);
-			uint32_t maxField = std::max<uint32_t>({target, maxB, bufKB, initDelayKB});
-			mfxU16 mult = 1;
-			if (maxField > 65535u)
-				mult = static_cast<mfxU16>((maxField + 65534u) / 65535u);
-			params.mfx.BRCParamMultiplier = mult;
+			const auto target = static_cast<uint64_t>(config.targetBitrateKbps);
+			const auto peak = reqRateControl == MFX_RATECONTROL_VBR
+						  ? std::max(target, static_cast<uint64_t>(config.maxBitrateKbps))
+						  : target;
+			const auto mult = 1 + (peak - 1) / UINT16_MAX;
+			const auto delay = target / 8;
+			params.mfx.BRCParamMultiplier = static_cast<mfxU16>(mult);
 			params.mfx.TargetKbps = static_cast<mfxU16>(target / mult);
-			params.mfx.MaxKbps = static_cast<mfxU16>(maxB / mult);
-			params.mfx.BufferSizeInKB = static_cast<mfxU16>(bufKB / mult);
-			params.mfx.InitialDelayInKB = static_cast<mfxU16>(initDelayKB / mult);
+			if (reqRateControl == MFX_RATECONTROL_VBR)
+				params.mfx.MaxKbps = static_cast<mfxU16>(peak / mult);
+			params.mfx.BufferSizeInKB = static_cast<mfxU16>(delay * 2 / mult);
+			params.mfx.InitialDelayInKB = static_cast<mfxU16>(delay / mult);
 			break;
 		}
 		case MFX_RATECONTROL_CQP: {
-			const mfxU16 qp = std::clamp<mfxU16>(config.cqp, 1, 51);
+			const mfxU16 qp = static_cast<mfxU16>(config.cqp);
 			params.mfx.QPI = qp;
 			params.mfx.QPP = qp;
 			params.mfx.QPB = qp;
 			break;
 		}
 		case MFX_RATECONTROL_ICQ: {
-			params.mfx.ICQQuality = std::clamp<mfxU16>(config.icqQuality, 1, 51);
+			params.mfx.ICQQuality = static_cast<mfxU16>(config.icqQuality);
 			break;
 		}
 		default:
@@ -1313,6 +1306,12 @@ bool VplEncoder::SyncSlotAndEnqueuePacket(size_t slotIdx, NoProgressBudget &budg
 			SetFatal("MFXVideoCORE_SyncOperation succeeded with zero DataLength on '" +
 					 m_adapter.displayLabel + "'",
 				 errOut);
+			return false;
+		}
+
+		if (slot.bs.TimeStamp == static_cast<mfxU64>(MFX_TIMESTAMP_UNKNOWN) ||
+		    slot.bs.DecodeTimeStamp == MFX_TIMESTAMP_UNKNOWN) {
+			SetFatal("Synchronized bitstream has unknown PTS or DTS", errOut);
 			return false;
 		}
 

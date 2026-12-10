@@ -73,17 +73,25 @@ std::string FormatLocalizedMessage(const char *localeKey, const std::string &arg
 	return msg;
 }
 
-bool IsUnsupportedHighBitDepthFormat(enum video_format fmt) noexcept
+bool IsSupportedSdrFormat(enum video_format fmt) noexcept
 {
 	switch (fmt) {
-	case VIDEO_FORMAT_NONE:
-	case VIDEO_FORMAT_I010:
-	case VIDEO_FORMAT_P010:
-	case VIDEO_FORMAT_I210:
-	case VIDEO_FORMAT_I412:
-	case VIDEO_FORMAT_YA2L:
-	case VIDEO_FORMAT_P216:
-	case VIDEO_FORMAT_P416:
+	case VIDEO_FORMAT_I420:
+	case VIDEO_FORMAT_NV12:
+	case VIDEO_FORMAT_YVYU:
+	case VIDEO_FORMAT_YUY2:
+	case VIDEO_FORMAT_UYVY:
+	case VIDEO_FORMAT_RGBA:
+	case VIDEO_FORMAT_BGRA:
+	case VIDEO_FORMAT_BGRX:
+	case VIDEO_FORMAT_Y800:
+	case VIDEO_FORMAT_I444:
+	case VIDEO_FORMAT_BGR3:
+	case VIDEO_FORMAT_I422:
+	case VIDEO_FORMAT_I40A:
+	case VIDEO_FORMAT_I42A:
+	case VIDEO_FORMAT_YUVA:
+	case VIDEO_FORMAT_AYUV:
 		return true;
 	default:
 		return false;
@@ -424,7 +432,7 @@ void *HevcCreate(obs_data_t *settings, obs_encoder_t *encoder)
 			return nullptr;
 		}
 
-		if (IsUnsupportedHighBitDepthFormat(voi->format) ||
+		if (!IsSupportedSdrFormat(voi->format) ||
 		    IsUnsupportedHdrColorspace(voi->colorspace)) {
 			const char *msg = obs_module_text("Error.UnsupportedFormat");
 			blog(LOG_ERROR,
@@ -493,15 +501,15 @@ void *HevcCreate(obs_data_t *settings, obs_encoder_t *encoder)
 			rcStr = "CBR";
 		}
 		cfg.rateControl = ParseRateControl(rcStr);
-		cfg.targetBitrateKbps = static_cast<uint32_t>(obs_data_get_int(settings, "bitrate"));
+		cfg.targetBitrateKbps = obs_data_get_int(settings, "bitrate");
 		cfg.maxBitrateKbps =
-			static_cast<uint32_t>(obs_data_get_int(settings, "max_bitrate"));
-		cfg.cqp = static_cast<uint16_t>(obs_data_get_int(settings, "cqp"));
-		cfg.icqQuality = static_cast<uint16_t>(obs_data_get_int(settings, "icq_quality"));
+			obs_data_get_int(settings, "max_bitrate");
+		cfg.cqp = obs_data_get_int(settings, "cqp");
+		cfg.icqQuality = obs_data_get_int(settings, "icq_quality");
 		cfg.targetUsage = ParseTargetUsage(obs_data_get_string(settings, "target_usage"));
 		cfg.profile = MFX_PROFILE_HEVC_MAIN;
-		cfg.keyintSec = static_cast<uint32_t>(obs_data_get_int(settings, "keyint_sec"));
-		cfg.bframes = static_cast<uint16_t>(obs_data_get_int(settings, "bframes"));
+		cfg.keyintSec = obs_data_get_int(settings, "keyint_sec");
+		cfg.bframes = obs_data_get_int(settings, "bframes");
 		cfg.latency = ParseLatency(obs_data_get_string(settings, "latency"));
 		cfg.lowPower = ParseLowPower(obs_data_get_string(settings, "low_power"));
 		cfg.repeatHeaders = obs_data_get_bool(settings, "repeat_headers");

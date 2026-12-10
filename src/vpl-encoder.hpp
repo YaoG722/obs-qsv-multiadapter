@@ -62,15 +62,15 @@ struct EncoderConfig {
 	uint32_t fpsDen = 1;
 
 	RateControlMode rateControl = RateControlMode::CBR;
-	uint32_t targetBitrateKbps = 5000;
-	uint32_t maxBitrateKbps = 6000;
-	uint16_t cqp = 23;
-	uint16_t icqQuality = 23;
+	int64_t targetBitrateKbps = 5000;
+	int64_t maxBitrateKbps = 6000;
+	int64_t cqp = 23;
+	int64_t icqQuality = 23;
 
 	uint16_t targetUsage = MFX_TARGETUSAGE_4; // TU1..TU7
 	uint16_t profile = MFX_PROFILE_HEVC_MAIN;
-	uint32_t keyintSec = 0; // 0 => 240 frames
-	uint16_t bframes = 3;   // 0..3
+	int64_t keyintSec = 0; // 0 => 240 frames
+	int64_t bframes = 3;   // 0..3
 	LatencyMode latency = LatencyMode::Normal;
 	LowPowerMode lowPower = LowPowerMode::Auto;
 	bool repeatHeaders = false;

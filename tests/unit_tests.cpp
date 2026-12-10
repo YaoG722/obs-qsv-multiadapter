@@ -523,7 +523,7 @@ void TestAsyncErrorRejectionsAndUnknownBusyTimeout()
 	}
 
 	// 2. SyncOperation == MFX_ERR_NONE with DataLength == 0 MUST fail explicitly
-	{
+	for (int mode = 0; mode < 3; ++mode) {
 		const mfxSyncPoint sp1 = reinterpret_cast<mfxSyncPoint>(static_cast<uintptr_t>(0x201));
 		VplOps ops{};
 		ops.getSurface = [&](mfxSession, mfxFrameSurface1 **out) {
@@ -532,7 +532,9 @@ void TestAsyncErrorRejectionsAndUnknownBusyTimeout()
 		};
 		ops.encodeAsync = [&](mfxSession, mfxEncodeCtrl *, mfxFrameSurface1 *,
 				      mfxBitstream *bs, mfxSyncPoint *sp) {
-			bs->DataLength = 0;
+			bs->DataLength = mode == 0 ? 0 : 1;
+			bs->TimeStamp = mode == 1 ? static_cast<mfxU64>(MFX_TIMESTAMP_UNKNOWN) : 0;
+			bs->DecodeTimeStamp = mode == 2 ? MFX_TIMESTAMP_UNKNOWN : -1500;
 			*sp = sp1;
 			return MFX_ERR_NONE;
 		};
@@ -546,7 +548,9 @@ void TestAsyncErrorRejectionsAndUnknownBusyTimeout()
 		EncodedPacket *pkt = nullptr;
 		bool got = false;
 		CHECK(!enc.EncodeFrame(f, &pkt, &got, &err),
-		      "Zero-length synced output must fail explicitly");
+		      "Invalid synchronized output must fail explicitly");
+		CHECK(!got && !pkt && err.find(mode == 0 ? "zero DataLength" : "unknown PTS or DTS") != std::string::npos,
+		      "Invalid packet must report the expected cause");
 		enc.Close();
 	}
 

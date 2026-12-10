@@ -207,7 +207,8 @@ int RunPureLibobsAttribution(int cycles)
 			std::this_thread::sleep_for(std::chrono::milliseconds(50));
 		std::this_thread::sleep_for(std::chrono::milliseconds(100));
 		DWORD h = 0;
-		GetProcessHandleCount(GetCurrentProcess(), &h);
+		TEST_CHECK(!obs_output_active(rb), "Replay stop timeout");
+		TEST_CHECK(GetProcessHandleCount(GetCurrentProcess(), &h) && h, "Invalid handle sample");
 		std::cout << "  cycle=" << c << " handles=" << h << "\n";
 		if (c == 5)
 			hWarm = h;
@@ -483,6 +484,42 @@ int main(int argc, char **argv)
 		obs_data_release(s);
 	}
 
+	struct NumericCase {
+		const char *rc, *field;
+		long long value;
+		bool valid;
+	};
+	const NumericCase numericCases[] = {
+		{"CBR", "bitrate", -1, false}, {"VBR", "max_bitrate", LLONG_MAX, false},
+		{"CBR", "bitrate", 65535, true}, {"CBR", "bitrate", 65536, true},
+		{"VBR", "max_bitrate", 200000, true}, {"CQP", "bitrate", -1, true},
+		{"CBR", "max_bitrate", -1, true}, {"CQP", "cqp", 65537, false},
+		{"ICQ", "icq_quality", -1, false}, {"CBR", "keyint_sec", -1, false},
+		{"CBR", "bframes", 65536, false},
+	};
+	for (const auto &test : numericCases) {
+		obs_data_t *settings = obs_data_create();
+		obs_data_set_string(settings, "rate_control", test.rc);
+		obs_data_set_int(settings, test.field, test.value);
+		auto *encoder = obs_video_encoder_create("obs_qsv_ma_hevc", "numeric", settings, nullptr);
+		obs_encoder_set_video(encoder, obs_get_video());
+		PacketRecorder recorder{};
+		auto *out = CreateSinkForEncoder("numeric_sink", encoder, &recorder);
+		bool started = obs_output_start(out);
+		const char *error = obs_encoder_get_last_error(encoder);
+		TEST_CHECK(started == test.valid && (started || (error && std::strstr(error, test.field))),
+			   std::string("Numeric configuration: ") + test.rc + " " + test.field);
+		if (started) {
+			obs_output_stop(out);
+			for (int wait = 0; wait < 300 && obs_output_active(out); ++wait)
+				std::this_thread::sleep_for(std::chrono::milliseconds(10));
+			TEST_CHECK(!obs_output_active(out), "Numeric fixture stop timeout");
+		}
+		obs_output_release(out);
+		obs_encoder_release(encoder);
+		obs_data_release(settings);
+	}
+
 	// ---- Test 6: 8-bit SDR BGRA->NV12 Conversion & 10-bit/HDR Rejection (S1) ----
 	std::cout << "\n=== Test 6: SDR BGRA->NV12 Conversion & P010/HDR Rejection (S1) ===\n";
 	{
@@ -507,8 +544,13 @@ int main(int argc, char **argv)
 		obs_encoder_release(enc);
 		obs_data_release(s);
 
-		TEST_CHECK(ResetObsVideo(1280, 720, 60, 1, VIDEO_FORMAT_P010, VIDEO_CS_2100_PQ),
-			   "ResetObsVideo P010 PQ failed");
+	}
+	for (auto [format, color] : {std::make_pair(VIDEO_FORMAT_P010, VIDEO_CS_709),
+				     std::make_pair(VIDEO_FORMAT_NV12, VIDEO_CS_2100_PQ),
+				     std::make_pair(VIDEO_FORMAT_V210, VIDEO_CS_709),
+				     std::make_pair(VIDEO_FORMAT_R10L, VIDEO_CS_709)}) {
+		TEST_CHECK(ResetObsVideo(1280, 720, 60, 1, format, color),
+			   "ResetObsVideo rejection fixture failed");
 		obs_data_t *sHdr = obs_data_create();
 		obs_encoder_t *encHdr =
 			obs_video_encoder_create("obs_qsv_ma_hevc", "hdr_reject", sHdr, nullptr);
@@ -518,7 +560,7 @@ int main(int argc, char **argv)
 		bool hdrStarted = obs_output_start(outHdr);
 		const char *hdrErr = obs_encoder_get_last_error(encHdr);
 		TEST_CHECK(!hdrStarted && hdrErr && std::strlen(hdrErr) > 0,
-			   "P010/HDR input must be rejected with clear obs_encoder_set_last_error");
+			   "Unsupported input must be rejected with clear obs_encoder_set_last_error");
 		obs_output_release(outHdr);
 		obs_encoder_release(encHdr);
 		obs_data_release(sHdr);
