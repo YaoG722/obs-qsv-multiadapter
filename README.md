@@ -2,13 +2,13 @@
 
 Standalone **OBS Studio 33+** hardware video encoder plugin for **Windows x64** that enables explicit, reliable Intel Quick Sync Video (QSV) GPU selection in multi-adapter Intel systems (e.g., Intel Arc dGPU rendering games & OBS + Intel UHD iGPU handling video encoding) using the modern **Intel VPL 2.x** API.
 
-> **Project status** — P1 HEVC SDR NV12 is implemented, verified on isolated Portable OBS 33.0.3, and formally archived. The merged `main` branch is the P1 baseline. The next planned work is an architecture and performance-baseline assessment before further encoder feature development.
+> **Project status** — P1 HEVC SDR NV12 is implemented, verified on isolated Portable OBS 33.0.3, and formally archived. The merged `main` branch is the immutable P1 source baseline. P1.1 architecture assessment and controlled performance-baseline planning are in progress in [PR #2](https://github.com/YaoG722/obs-qsv-multiadapter/pull/2).
 
 ## Design Goals
 
 - **Independent & Coexisting**: Installed as a standalone OBS 33+ plugin (`obs-qsv-multiadapter`, encoder ID `obs_qsv_ma_hevc`); coexists cleanly alongside official `obs-qsv11` (including same-process dual concurrent encoding) without modifying `libobs` or maintaining an OBS fork.
 - **Reliable Multi-Adapter Selection**: Enumerates real Intel VPL 2.x hardware implementations via `mfxExtendedDeviceId.DeviceLUID`, cross-joined to DXGI adapters and deduplicated by physical LUID (filtering virtual display duplicates and software adapters). Persists hardware identity via `Vendor:Device:SubSys + PCI BDF` with strict three-tier deterministic resolution, and **never** silently falls back to another GPU model.
-- **Modern VPL 2.x Backend**: Uses `MFX_IOPATTERN_IN_VIDEO_MEMORY` with VPL internal surface allocation (`MFXMemory_GetSurfaceForEncode` + `FrameInterface->Map/Unmap/Release`)—eliminating legacy external D3D11 allocators and measuring ~28 ms encoder startup and a 2.2 ms median encode callback in the local static-source 1440p60 test on UHD 770 VDENC.
+- **Modern VPL 2.x Backend**: Uses `MFX_IOPATTERN_IN_VIDEO_MEMORY` with VPL internal surface allocation (`MFXMemory_GetSurfaceForEncode` + `FrameInterface->Map/Unmap/Release`). The verified P1 path explicitly maps and copies NV12 into the selected encoder's VPL surface. Per-build local measurements and their workload limits are recorded in the research reports, without implying a measured game-wide performance gain.
 - **Resource lifecycle** — A module-lifetime loader and per-instance D3D11 device/session support repeated starts. Local 25-cycle backend tests showed stable handle counts. Two 52-cycle Portable comparisons found no measurable sustained handle growth above the official x264 replay baseline within their observation windows.
 - **Workflow Preservation**: Uses the native OBS capture pipeline. Portable static-source tests verified 4-track audio, `hybrid_mp4` Recording (`mp4_output`), Replay Buffer (`replay_buffer`), and shared-encoder concurrency with HAGS enabled.
 
@@ -34,14 +34,22 @@ Prerequisites (placed in gitignored `_refs/` and `_sandbox/`):
 - Pinned `obs-studio` `33.0.3` (`f2aa9ce69caa7239ef26660b5889de4f53d9880e`) headers at `_refs/obs-studio` (or `-DOBS_SOURCE_DIR=...`)
 - Matching `obs.lib` import library at `_sandbox/imports` (or `-DOBS_LIB_DIR=...`)
 
+Run these commands from an x64 Visual Studio Developer PowerShell so the MSVC,
+Windows SDK, and Ninja toolchain environment is available:
+
 ```powershell
-cmake -S . -B _sandbox/build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build _sandbox/build
-.\_sandbox\build\qsv_ma_unit_tests.exe
-.\_sandbox\build\qsv_ma_hw_tests.exe
+cmake --preset windows-release
+cmake --build --preset windows-release
+ctest --preset windows-release
 ```
 
-Built OBS 33 plugin package is staged to `_sandbox/build/package/obs-qsv-multiadapter/` (`obs-qsv-multiadapter.dll` + `data/locale/*.ini`) for isolated deployment into `_sandbox/obs-portable/plugins/obs-qsv-multiadapter/`.
+The preset uses a fresh `_sandbox/build-release/` directory and leaves the
+compiler's standard optimized Release flags in effect. Record the compiler,
+SDK, dependency revisions, preset, and built DLL SHA-256 with any performance
+measurement. Do not reuse a build directory after changing configurations or
+manually overriding its cached compiler flags.
+
+Built OBS 33 plugin package is staged under the selected build directory, for example `_sandbox/build-release/package/obs-qsv-multiadapter/` when using the `windows-release` preset (`obs-qsv-multiadapter.dll` + `data/locale/*.ini`). Deploy only into an isolated Portable OBS instance such as `_sandbox/obs-portable/`.
 
 ## Research & Verification Evidence
 
@@ -50,6 +58,7 @@ Built OBS 33 plugin package is staged to `_sandbox/build/package/obs-qsv-multiad
 - [03. Isolated Multi-Adapter VPL Hardware Experiments](docs/research/03-experiments-and-findings.md)
 - [04. Architecture Options, Trade-Offs & Roadmap](docs/research/04-architecture-options-and-roadmap.md)
 - [05. P1 Implementation & Verification Report](docs/research/05-p1-verification-report.md)
+- [06. P1.1 Architecture Assessment & Performance Baseline Plan](docs/research/06-p1.1-architecture-assessment.md)
 
 ## License & Third-Party Dependency Compatibility
 
