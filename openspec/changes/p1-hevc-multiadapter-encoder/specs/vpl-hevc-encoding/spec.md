@@ -80,8 +80,8 @@
 - **THEN** 编码器 MUST 标记实例故障态、记录完整状态码与设备标识、设置 `obs_encoder_set_last_error()` 并直接返回 `false`（不在回调内停止 OBS 输出、不隐式重建、不换卡）；后续 `destroy` MUST 跳过多余 EOS 排空与二次 60 秒等待直接按安全顺序关闭释放（同时明确 OBS 收到编码失败后会清空未保存的 Replay Buffer）
 
 ### Requirement: Maintain leak-free resource lifecycle across repeated start/stop cycles
-系统 SHALL 保证正常停止、部分初始化失败及异常销毁均通过 RAII 安全释放每实例资源，在真实单 OBS 进程连续启停循环中不产生持续性的句柄、线程或静置私有内存泄漏。
+系统 SHALL 保证正常停止（含 OBS `NO-DRAIN` 销毁）、部分初始化失败及异常销毁均通过 RAII 安全释放每实例资源，在独立后端压测中句柄与内存增量严格归零，在真实单 OBS 进程连续启停循环中本插件相对纯净官方 OBS 33.0.3 基线不产生持续性的额外句柄、存活线程或静置私有内存泄漏。
 
 #### Scenario: Repeated real OBS replay buffer start/stop soak
-- **WHEN** 在单个隔离 Portable OBS 进程中连续执行不少于 50 次实际编码/回放启停与保存重启循环
-- **THEN** 暖机完成后进程句柄数、线程数与静置私有内存 MUST 保持平稳无持续线性增长，且重启后首个关键帧及音画同步正常
+- **WHEN** 在单个隔离 Portable OBS 33.0.3 进程中连续执行不少于 50 次实际编码/回放启停与保存重启循环，并与未加载本插件的纯净官方 OBS 33.0.3 在同条件下对照
+- **THEN** 暖机完成后（及停止后静置观测）本插件相对纯净官方 OBS 33.0.3 基线的额外句柄增长 MUST 趋近于 0（注：纯净官方 OBS 33.0.3 上游 `libobs/obs-output.c` `end_data_capture_thread` 在每次停止输出时会自带 `+2 handles/cycle` 即 `+1 Event + +1 Thread` 基线，验收应区分上游 OBS 基线与插件自身增量而非将整进程基线误标为平稳），存活线程数与静置私有内存 MUST 保持平稳无持续线性增长，独立后端 25 轮 `NO-DRAIN`/`WITH-DRAIN` 及部分初始化失败路径句柄增量 MUST 为 `0`，且重启后首个关键帧及音画同步正常

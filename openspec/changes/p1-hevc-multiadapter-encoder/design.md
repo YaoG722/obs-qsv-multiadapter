@@ -50,7 +50,7 @@ data/locale/
   初始化后**永不调用** `MFXCreateConfig` / `MFXSetConfigFilterProperty`（`libvpl` 源码证实 `m_configCtxList` 为累加不可移除）。
 - **并发与会话创建**：适配器枚举与 `MFXCreateSession(loader, implIdx, &session)` 共享 `VplRuntime` 互斥锁保护，且 `implIdx` 严格限定于该模块级 `mfxLoader` 快照内使用，不跨 Loader 持久化；会话创建后立即释放锁，编码过程完全无全局锁以支持多实例真并发。运行期硬件拓扑发生物理变化时明确要求重启 OBS，不引入热插拔框架。
 - **每实例独占资源与四类独立生命周期路径**：每个编码器实例通过 RAII（或等价确定性资源守卫）独占 `ComPtr<ID3D11Device>`、`ComPtr<ID3D11DeviceContext>`、`mfxSession`、任务环与码流缓冲，并严格区分：
-  1. **OBS 正常 `void destroy(data)`**：OBS 在停止输出时先断开视频连接再调用 `void destroy(data)`（`obs-encoder.c:412-450, 766-784`），没有向输出层交付任意尾包的公开契约。`destroy` 仅负责资源收尾：在有界预算（1000 ms）内向 VPL 执行内部 `NULL` 表面 flush 并同步释放缓冲中的重排表面（丢弃字节、不回传 OBS 包；本机实测表明跳过此内部 flush 会导致 Intel VPL 2.15 驱动每次会话残留 `+1` 内核句柄，执行后为严格 `+0` 句柄/次）-> `MFXVideoENCODE_Close` -> `MFXClose` -> `d3dCtx.Reset()` -> `d3dDev.Reset()`。
+  1. **OBS 正常 `void destroy(data)`**：OBS 在停止输出时先断开视频连接再调用 `void destroy(data)`（`obs-encoder.c:412-450, 766-784`），没有向输出层交付任意尾包的公开契约。`destroy` 仅负责资源收尾（`Close() noexcept`，且所有 OBS C-ABI 回调外层统一拦截 C++ 异常防止跨越 C 边界）：在有界预算（1000 ms）内向 VPL 执行内部 `NULL` 表面 flush 并同步释放缓冲中的重排表面（丢弃字节、不回传 OBS 包；若某在途同步失败则保留 `inFlight` 状态直至 Close，并记录完整 `CloseDiagnostics` 供诊断；本机实测表明跳过此内部 flush 会导致 Intel VPL 2.15 驱动每次会话残留 `+1` 内核句柄，执行后双卡 `NO-DRAIN`/`WITH-DRAIN` 与部分初始化失败均严格为 `+0` 句柄/次）-> `MFXVideoENCODE_Close` -> `MFXClose` -> `d3dCtx.Reset()` -> `d3dDev.Reset()`。
   2. **致命错误/超时后销毁（`m_fatalError == true`）**：跳过冗余 EOS drain，且**绝不**在 `destroy` 中重新开启一轮 60 秒等待；直接按 VPL Close 生命周期执行 `MFXVideoENCODE_Close` -> `MFXClose` -> 释放 D3D11 资源，避免释放驱动仍引用的表面或内存。
   3. **部分初始化失败或配置重试**：经 RAII 逆序清理（若已 Init 则先 `MFXVideoENCODE_Close`，再 `MFXClose` 与 D3D11 释放），保证任意失败路径零泄漏。
   4. **独立后端测试 EOS Drain**：在 `VplEncoder` 中提供仅供独立后端测试/单元验证调用的显式 `Drain()` 接口（提交 `NULL` 表面直至 `MFX_ERR_MORE_DATA` 并同步全部在途任务），与 OBS `encode()`/`destroy()` 契约明确分离。
@@ -109,7 +109,7 @@ data/locale/
 |---|---|---|
 | `MFX_ERR_NONE` | 是 | 若 `syncp != nullptr` 入队任务环；按需同步队首已完成任务交付包 |
 | `MFX_ERR_MORE_DATA` | 是 | 输入已吸收、本次无新 `syncp`（确认 `syncp == nullptr`）；若待发队列非空则吐出队首包，否则 `*received_packet = false` |
-| `MFX_WRN_DEVICE_BUSY` | **否** | **绝不重复视为新完成包**：① 若本次返回非空 `syncp`，先同步处理该 `syncp`；② 否则若任务环有最旧在途 `syncp`，用**剩余**无进展预算同步它（成功则入待发队列并重置无进展计时）；③ 若无在途 `syncp`，`Sleep(1)` 后重试本次输入，禁止忙等自旋 |
+| `MFX_WRN_DEVICE_BUSY` | **否** | **绝不重复视为新完成包、绝不将外部 `syncp` 挂到空闲槽位**：① 若本次返回非空 `syncp` 且属于已知在途槽位 `pos`，按 FIFO 顺序同步释放 `0..pos` 保持解码序并入待发队列；若该 `syncp` 不属于已知在途槽位，仅将其作为等待屏障执行 `SyncOperation`（不绑定槽位、不产出包、不刷新无进展预算）；② 否则若任务环有最旧在途 `syncp`，用**剩余**无进展预算同步它（成功则入待发队列并重置无进展计时）；③ 若无在途 `syncp`，`Sleep(1)` 后重试本次输入，禁止忙等自旋 |
 | `MFX_ERR_NOT_ENOUGH_BUFFER` | **否** | 确认槽位空闲（非在途）后校验上限与内存分配、翻倍该槽缓冲并重试本次提交 |
 | `GetSurfaceForEncode` 返回 `MFX_ERR_ALLOC_TIMEOUT_EXPIRED` / `MFX_WRN_ALLOC_TIMEOUT_EXPIRED` 等暂时性表面背压 | **否** | 视作暂时性背压而非永久分配失败：优先同步最旧在途 `syncp` 释放内部表面，或在无在途任务时短暂休眠并计入同一剩余 60 秒无进展预算后重试 |
 | `SyncOperation` 返回 `MFX_WRN_IN_EXECUTION` | — | **不算前向进展**，从同一剩余 60 秒预算扣减；严禁释放、覆盖或扩容该在途槽位的 bitstream |
@@ -123,7 +123,7 @@ data/locale/
 
 ### Decision 6: 独立 CMake 构建、输出路径区分与 `_sandbox/` 隔离验证（S3 & S4）
 
-- **固定依赖与构建**：根 `CMakeLists.txt` 接受 `-DOBS_SDK_DIR`（或 `OBS_SOURCE_DIR` + `OBS_LIB_DIR`，对齐 OBS `33.0.3` `f2aa9ce69`）与 `-DVPL_SOURCE_DIR`（默认 `_refs/libvpl`，固定于 `ec718e8ede859f16d29c3cdeba3a3025031bc83d`），静态编译链接 `VPL`，动态链接 `obs.lib` 与 Windows 系统库（`d3d11`, `dxgi`, `dxguid`, `cfgmgr32`, `advapi32`），无需 `w32-pthreads` 或 `obs-qsv-test.exe`。构建产物验证 DLL 导出符号、导入表、CRT 依赖、locale 文件与真实 Portable OBS 加载。
+- **固定依赖与构建**：根 `CMakeLists.txt` 默认要求构建 `obs-qsv-multiadapter.dll`（缺失对齐 OBS `33.0.3` `f2aa9ce69` 的头文件或 `obs.lib` 时直接 `FATAL_ERROR`，仅在显式传递 `-DOBS_QSV_MA_BACKEND_ONLY=ON` 时跳过 DLL 仅构建核心库与独立测试），接受 `-DOBS_SOURCE_DIR` / `-DOBS_LIB_DIR` 与 `-DVPL_SOURCE_DIR`（默认 `_refs/libvpl`，固定于 `ec718e8ede859f16d29c3cdeba3a3025031bc83d`），静态编译链接 `VPL`，动态链接 `obs.lib` 与 Windows 系统库（`d3d11`, `dxgi`, `dxguid`, `cfgmgr32`, `advapi32`），无需 `w32-pthreads` 或 `obs-qsv-test.exe`。构建产物验证 DLL 导出符号、导入表、CRT 依赖、locale 文件与真实 Portable OBS 加载。
 - **OBS 输出路径区分（S3）**：根据 `AdvancedOutput.cpp:88-108, 864-917`，Hybrid MP4 文件录制使用 `mp4_output`，Replay Buffer 独立使用 `replay_buffer`（`obs-ffmpeg-mux`），二者封装实现不同，必须在验收中分别测试正常/异常停止及共享同一编码器时的并发独立性；同时明确 Hybrid MP4 异常停止不保证所有故障场景均完整收尾，且 Replay Buffer 实际时长受 `9999 MiB` 内存上限约束（5 小时仅为配置上限而非保证）。
 - **目录布局**：产出遵循 OBS 33 插件目录结构（`obs-qsv-multiadapter/obs-qsv-multiadapter.dll` + `data/locale/*.ini`），直接部署到 `_sandbox/obs-portable/plugins/obs-qsv-multiadapter/`。
 
