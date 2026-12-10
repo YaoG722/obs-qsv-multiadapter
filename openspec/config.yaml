@@ -1,0 +1,9 @@
+schema: spec-driven
+
+context: |
+  Target platform: Windows x64, OBS Studio 33+ (baseline 33.0.3), standalone C/C++17 plugin (GPL-2.0-or-later) statically linking Intel libvpl 2.x.
+  Must coexist with official obs-qsv11 without modifying libobs or daily OBS installations.
+  HAGS must remain enabled; all integration testing runs in isolated _sandbox/ Portable OBS.
+  Never silently fall back to a different GPU model when an explicitly selected Intel GPU is unavailable.
+  Hardware invariants and empirical benchmarks live in docs/research/.
+  Write OpenSpec artifacts in clear Chinese with exact English technical identifiers.

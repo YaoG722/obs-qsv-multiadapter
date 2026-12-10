@@ -1,0 +1,50 @@
+# Local reference clones, isolated OBS portable sandbox, and handoff archives
+_refs/
+_sandbox/
+obs-qsv-handoff/
+*.zip
+*.7z
+*.tar.gz
+
+# Build directories and CMake/MSVC artifacts
+build/
+out/
+cmake-build-*/
+experiments/**/build/
+CMakeUserPresets.json
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.ilk
+*.obj
+*.o
+*.a
+*.so
+*.dylib
+
+# Media, encoded test bitstreams, and profiling traces
+*.h264
+*.h265
+*.hevc
+*.ivf
+*.mp4
+*.mkv
+*.ts
+*.yuv
+*.nv12
+*.etl
+*.csv
+
+# IDE, OS, and local environment / logs
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.log
+.DS_Store
+Thumbs.db
+.env
+*.local.*
