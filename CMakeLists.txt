@@ -110,6 +110,7 @@ endif()
 
 if(BUILD_TESTS)
   enable_testing()
+  find_package(Python3 COMPONENTS Interpreter QUIET)
   add_executable(qsv_ma_handle_probe EXCLUDE_FROM_ALL experiments/vpl-probe/get_handle_probe.cpp)
   target_link_libraries(qsv_ma_handle_probe PRIVATE qsv_ma_core)
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit_tests.cpp")
@@ -130,6 +131,15 @@ if(BUILD_TESTS)
     target_compile_definitions(qsv_ma_handle_diff PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     target_compile_options(qsv_ma_handle_diff PRIVATE /W4 /EHsc /utf-8)
     target_link_libraries(qsv_ma_handle_diff PRIVATE ntdll)
+  endif()
+
+  if(Python3_Interpreter_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/test_portable_verifier.py")
+    add_test(
+      NAME portable_verifier_unit_tests
+      COMMAND "${Python3_EXECUTABLE}" -B -O
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/test_portable_verifier.py"
+    )
+    set_tests_properties(portable_verifier_unit_tests PROPERTIES LABELS "unit;python")
   endif()
 
   if(NOT OBS_QSV_MA_BACKEND_ONLY AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/obs_host_test.cpp")

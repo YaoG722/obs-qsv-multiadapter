@@ -65,7 +65,7 @@ python tests\integration\run_portable_obs_suite.py --mode clean-manual-gui --cyc
 
 ### Independent-review regressions
 
-Run `python -B -O tests/integration/test_portable_verifier.py` for the combined HTTP/Hello read, optimization-safe checks and fourth-audio-track negative fixtures. The E2E runner validates packet timestamps on every expected track, decodes every track and compares each audio duration to video.
+The Python verifier unit tests are registered with CTest when a Python 3 interpreter is available. CTest runs them with `-B -O`, covering a WebSocket HTTP-upgrade/Hello frame received in one read, optimization-safe acceptance gates, and malformed fourth-audio-track fixtures. The E2E runner validates packet timestamps on every expected track, decodes every track, and compares each audio duration to video. To run the verifier test alone, use `ctest --preset windows-release -R portable_verifier_unit_tests`.
 
 To repeat the first-selection GUI check, start a fresh sandbox Portable advanced-output profile with x264 recording and no saved adapter key. In Settings → Output → Recording select the multi-adapter HEVC encoder, leave the GPU preselection untouched and save the output settings. Inspect the profile’s `recordEncoder.json`, restart the same profile, record, and compare the saved PCI key with the binding log. Closing OBS while recording is active shows OBS's native active-output confirmation dialog. Confirm it to exercise normal output finalization and shutdown.
 
