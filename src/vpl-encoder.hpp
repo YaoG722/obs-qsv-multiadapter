@@ -1,0 +1,281 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+
+#include "vpl-runtime.hpp"
+
+#include <chrono>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <d3d11.h>
+#include <wrl/client.h>
+#include <vpl/mfx.h>
+
+namespace qsv_ma {
+
+enum class LowPowerMode {
+	Auto,
+	On,
+	Off,
+};
+
+enum class LatencyMode {
+	UltraLow,
+	Low,
+	Normal,
+};
+
+enum class RateControlMode {
+	CBR,
+	VBR,
+	CQP,
+	ICQ,
+};
+
+enum class LogLevel {
+	Debug,
+	Info,
+	Warning,
+	Error,
+};
+
+using LogCallback = std::function<void(LogLevel level, const std::string &message)>;
+
+struct ColorVuiParams {
+	uint16_t videoFormat = 5; // Unspecified
+	uint16_t videoFullRange = 0;
+	uint16_t colourPrimaries = 1;           // BT.709
+	uint16_t transferCharacteristics = 1;   // BT.709
+	uint16_t matrixCoefficients = 1;        // BT.709
+	uint16_t chromaSampleLocTop = 0;
+	uint16_t chromaSampleLocBottom = 0;
+};
+
+struct EncoderConfig {
+	uint32_t width = 1920;
+	uint32_t height = 1080;
+	uint32_t fpsNum = 60;
+	uint32_t fpsDen = 1;
+
+	RateControlMode rateControl = RateControlMode::CBR;
+	uint32_t targetBitrateKbps = 5000;
+	uint32_t maxBitrateKbps = 6000;
+	uint16_t cqp = 23;
+	uint16_t icqQuality = 23;
+
+	uint16_t targetUsage = MFX_TARGETUSAGE_4; // TU1..TU7
+	uint16_t profile = MFX_PROFILE_HEVC_MAIN;
+	uint32_t keyintSec = 0; // 0 => 240 frames
+	uint16_t bframes = 3;   // 0..3
+	LatencyMode latency = LatencyMode::Normal;
+	LowPowerMode lowPower = LowPowerMode::Auto;
+	bool repeatHeaders = false;
+
+	ColorVuiParams color{};
+	uint32_t noProgressTimeoutMs = 60000;
+};
+
+struct RawNv12Frame {
+	const uint8_t *yPlane = nullptr;
+	uint32_t yLinesize = 0;
+	const uint8_t *uvPlane = nullptr;
+	uint32_t uvLinesize = 0;
+	int64_t obsPts = 0;
+};
+
+struct EncodedPacket {
+	std::vector<uint8_t> data;
+	int64_t pts = 0;
+	int64_t dts = 0;
+	bool keyframe = false;
+	uint16_t frameType = 0; // MFX_FRAMETYPE_*
+};
+
+struct NegotiatedInfo {
+	uint16_t apiMajor = 0;
+	uint16_t apiMinor = 0;
+	uint16_t platformCodeName = 0;
+	uint16_t platformDeviceId = 0;
+	uint16_t lowPower = MFX_CODINGOPTION_UNKNOWN;
+	uint16_t targetUsage = 0;
+	uint16_t rateControl = 0;
+	uint16_t asyncDepth = 0;
+	uint16_t lookAheadDepth = 0;
+	uint16_t gopPicSize = 0;
+	uint16_t gopRefDist = 0;
+	uint16_t idrInterval = 0;
+	uint16_t repeatPps = 0;
+	uint16_t bufferSizeInKB = 0;
+	uint16_t brcParamMultiplier = 1;
+	size_t initialSlotBytes = 0;
+};
+
+// ---- Pure, unit-testable helper primitives ----
+
+constexpr size_t kMaxBitstreamBufferBytes = 256ULL * 1024ULL * 1024ULL;
+
+// OBS timestamp <-> 90 kHz VPL timestamp conversion (honors effective fpsNum/fpsDen including frame_rate_divisor).
+mfxU64 TsObsToMfx(int64_t obsTs, uint32_t fpsNum) noexcept;
+int64_t TsMfxToObs(int64_t mfxTs, uint32_t fpsNum, uint32_t fpsDen) noexcept;
+
+// Computes initial bitstream buffer size from aligned NV12 size and VPL BufferSizeInKB * 1000 * max(1, BRCParamMultiplier).
+size_t ComputeInitialBitstreamSize(uint32_t width, uint32_t height, uint16_t bufferSizeInKB,
+				   uint16_t brcParamMultiplier) noexcept;
+
+// Doubles a bitstream buffer size safely within mfxU32 and maxBytes limits; returns std::nullopt on overflow/ceiling.
+std::optional<size_t> ComputeNextBitstreamSize(size_t currentSize,
+					       size_t maxBytes = kMaxBitstreamBufferBytes) noexcept;
+
+// Splits concatenated HEVC Annex-B parameter sets into individual VPS (32), SPS (33), PPS (34) NAL units (with start codes).
+void SplitHevcParameterSets(const uint8_t *data, size_t size, std::vector<uint8_t> &vps,
+			    std::vector<uint8_t> &sps, std::vector<uint8_t> &pps);
+
+// Ensures an HEVC IDR Annex-B packet contains VPS (32), SPS (33), and PPS (34) in canonical order:
+//   [leading AUD (35), if present] -> VPS -> SPS -> PPS -> remaining NALs.
+// Injects ONLY missing parameter set(s), never duplicating parameter sets already emitted by the driver.
+// Returns true if outPacket was populated with a rewritten packet; false if packet already had all present parameter sets in order.
+bool EnsureHevcIdrParameterSets(const uint8_t *packetData, size_t packetSize,
+				const std::vector<uint8_t> &cachedVps,
+				const std::vector<uint8_t> &cachedSps,
+				const std::vector<uint8_t> &cachedPps,
+				std::vector<uint8_t> &outPacket);
+
+// Tracks remaining no-progress wait budget (MFX_WRN_IN_EXECUTION does not reset progress).
+class NoProgressBudget {
+public:
+	using Clock = std::chrono::steady_clock;
+
+	explicit NoProgressBudget(uint32_t budgetMs, Clock::time_point startTime = Clock::now()) noexcept
+		: m_budgetMs(budgetMs), m_lastProgress(startTime)
+	{
+	}
+
+	uint32_t RemainingMs(Clock::time_point now = Clock::now()) const noexcept
+	{
+		if (now <= m_lastProgress)
+			return m_budgetMs;
+		const auto elapsed =
+			std::chrono::duration_cast<std::chrono::milliseconds>(now - m_lastProgress)
+				.count();
+		if (elapsed >= static_cast<int64_t>(m_budgetMs))
+			return 0;
+		return static_cast<uint32_t>(static_cast<int64_t>(m_budgetMs) - elapsed);
+	}
+
+	bool IsExpired(Clock::time_point now = Clock::now()) const noexcept
+	{
+		return RemainingMs(now) == 0;
+	}
+
+	void RecordProgress(Clock::time_point now = Clock::now()) noexcept
+	{
+		m_lastProgress = now;
+	}
+
+private:
+	uint32_t m_budgetMs = 60000;
+	Clock::time_point m_lastProgress;
+};
+
+const char *MfxStatusToString(mfxStatus st) noexcept;
+
+// Per-instance VPL 2.x HEVC encoder owning its own ID3D11Device, ID3D11DeviceContext, mfxSession,
+// task ring, bounded pending packet FIFO, and owned output buffer.
+class VplEncoder {
+public:
+	explicit VplEncoder(LogCallback logger = nullptr);
+	~VplEncoder();
+
+	VplEncoder(const VplEncoder &) = delete;
+	VplEncoder &operator=(const VplEncoder &) = delete;
+
+	bool Init(const AdapterInfo &adapter, const EncoderConfig &config, std::string *errOut);
+
+	// Steady-state OBS encode contract:
+	// - Always ingests `frame` or fails cleanly (returns false).
+	// - Delivers at most 1 packet into `outPacket` (whose data pointer stays valid until next EncodeFrame or Close).
+	// - If pending FIFO already has a packet, delivers it even if current EncodeFrameAsync returns MFX_ERR_MORE_DATA.
+	// - Only sets `*receivedPacket = false` when no queued packet is available.
+	bool EncodeFrame(const RawNv12Frame &frame, EncodedPacket **outPacket, bool *receivedPacket,
+			 std::string *errOut);
+
+	// Standalone backend EOS drain (for unit/backend verification ONLY — NOT called for OBS destroy packet delivery).
+	bool Drain(std::vector<EncodedPacket> &outPackets, std::string *errOut);
+
+	// Explicit resource cleanup (also invoked automatically by RAII destructor).
+	// Normal close performs bounded best-effort wait for in-flight tasks -> ENCODE_Close -> MFXClose -> D3D11 release.
+	// Fatal close (m_fatalError == true) skips EOS drain and skips any second 60s wait.
+	void Close();
+
+	const std::vector<uint8_t> &ExtraData() const noexcept { return m_extraData; }
+	const std::vector<uint8_t> &CachedVps() const noexcept { return m_vps; }
+	const std::vector<uint8_t> &CachedSps() const noexcept { return m_sps; }
+	const std::vector<uint8_t> &CachedPps() const noexcept { return m_pps; }
+	const NegotiatedInfo &Negotiated() const noexcept { return m_negotiated; }
+	const AdapterInfo &Adapter() const noexcept { return m_adapter; }
+	bool HasFatalError() const noexcept { return m_fatalError; }
+	const std::string &LastError() const noexcept { return m_lastError; }
+
+	// Test helper: mark fatal error state to verify fast teardown path.
+	void SimulateFatalStateForTest(const std::string &reason);
+
+private:
+	struct TaskSlot {
+		std::vector<uint8_t> buffer;
+		mfxBitstream bs{};
+		mfxSyncPoint syncp = nullptr;
+		bool inFlight = false;
+
+		void BindBitstream() noexcept
+		{
+			bs = {};
+			bs.Data = buffer.empty() ? nullptr : buffer.data();
+			bs.MaxLength = static_cast<mfxU32>(buffer.size());
+			bs.DataOffset = 0;
+			bs.DataLength = 0;
+		}
+	};
+
+	void Log(LogLevel level, const std::string &msg) const;
+	bool CreateAndVerifyD3D11(const AdapterInfo &adapter, std::string *errOut);
+	bool CreateAndVerifySession(const AdapterInfo &adapter, std::string *errOut);
+	bool NegotiateAndInitEncoder(const EncoderConfig &config, std::string *errOut);
+	bool ExtractHeaders(std::string *errOut);
+	bool AllocateTaskPool(size_t initialSlotBytes, uint32_t poolSize, std::string *errOut);
+
+	bool SyncSlotAndEnqueuePacket(size_t slotIdx, NoProgressBudget &budget, std::string *errOut);
+	bool SyncExternalSyncPoint(mfxSyncPoint syncp, size_t slotIdx, NoProgressBudget &budget,
+				   std::string *errOut);
+	bool GrowIdleSlotBuffer(TaskSlot &slot, std::string *errOut);
+	bool PopPendingToOutput(EncodedPacket **outPacket, bool *receivedPacket);
+	void SetFatal(const std::string &reason, std::string *errOut);
+
+	LogCallback m_logger;
+	AdapterInfo m_adapter{};
+	EncoderConfig m_config{};
+	NegotiatedInfo m_negotiated{};
+
+	Microsoft::WRL::ComPtr<ID3D11Device> m_d3dDevice;
+	Microsoft::WRL::ComPtr<ID3D11DeviceContext> m_d3dContext;
+	mfxSession m_session = nullptr;
+	bool m_sessionCreated = false;
+	bool m_encodeInitialized = false;
+	bool m_fatalError = false;
+	std::string m_lastError;
+
+	std::vector<uint8_t> m_vps;
+	std::vector<uint8_t> m_sps;
+	std::vector<uint8_t> m_pps;
+	std::vector<uint8_t> m_extraData;
+
+	std::vector<TaskSlot> m_slots;
+	std::deque<size_t> m_inFlightOrder;
+	std::deque<EncodedPacket> m_pendingPackets;
+	EncodedPacket m_outputPacket{};
+};
+
+} // namespace qsv_ma
