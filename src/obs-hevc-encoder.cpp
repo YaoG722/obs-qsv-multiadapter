@@ -637,13 +637,19 @@ bool HevcEncode(void *data, struct encoder_frame *frame, struct encoder_packet *
 	} catch (const std::exception &e) {
 		LogCallbackException("HevcEncode", &e);
 		*received_packet = false;
-		if (ctx->obsEncoder)
+		if (ctx && ctx->backend)
+			ctx->backend->MarkFatalFromCallback(
+				"Exception caught in HevcEncode callback");
+		if (ctx && ctx->obsEncoder)
 			obs_encoder_set_last_error(ctx->obsEncoder, e.what());
 		return false;
 	} catch (...) {
 		LogCallbackException("HevcEncode", nullptr);
 		*received_packet = false;
-		if (ctx->obsEncoder)
+		if (ctx && ctx->backend)
+			ctx->backend->MarkFatalFromCallback(
+				"Unknown exception caught in HevcEncode callback");
+		if (ctx && ctx->obsEncoder)
 			obs_encoder_set_last_error(
 				ctx->obsEncoder, "Unexpected internal error during HEVC encoding");
 		return false;

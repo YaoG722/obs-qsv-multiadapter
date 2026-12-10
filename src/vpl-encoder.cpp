@@ -207,6 +207,56 @@ VplOps VplOps::Default()
 	return ops;
 }
 
+void CopyNv12WithAlignedEdgePadding(const RawNv12Frame &frame, uint8_t *dstY, uint8_t *dstUV,
+				    uint32_t dstPitch, uint32_t cropW, uint32_t cropH,
+				    uint32_t alignedW, uint32_t alignedH) noexcept
+{
+	if (!dstY || !dstUV || !frame.yPlane || !frame.uvPlane || cropW < 2 || cropH < 2)
+		return;
+
+	const uint32_t padW = std::min<uint32_t>(std::max<uint32_t>(cropW, alignedW), dstPitch);
+	const uint32_t padH = std::max<uint32_t>(cropH, alignedH);
+
+	// Y plane: copy active crop rows, pad right edge if alignedW > cropW, then bottom rows.
+	for (uint32_t row = 0; row < cropH; ++row) {
+		uint8_t *dstRow = dstY + static_cast<size_t>(row) * dstPitch;
+		std::memcpy(dstRow, frame.yPlane + static_cast<size_t>(row) * frame.yLinesize,
+			    cropW);
+		if (padW > cropW) {
+			std::memset(dstRow + cropW, dstRow[cropW - 1], padW - cropW);
+		}
+	}
+	if (padH > cropH) {
+		const uint8_t *lastYRow = dstY + static_cast<size_t>(cropH - 1) * dstPitch;
+		for (uint32_t row = cropH; row < padH; ++row) {
+			std::memcpy(dstY + static_cast<size_t>(row) * dstPitch, lastYRow, padW);
+		}
+	}
+
+	// UV plane (interleaved 2-byte pairs): copy active rows, replicate last UV pair on right, then bottom rows.
+	const uint32_t uvCropH = cropH / 2u;
+	const uint32_t uvPadH = padH / 2u;
+	for (uint32_t row = 0; row < uvCropH; ++row) {
+		uint8_t *dstRow = dstUV + static_cast<size_t>(row) * dstPitch;
+		std::memcpy(dstRow, frame.uvPlane + static_cast<size_t>(row) * frame.uvLinesize,
+			    cropW);
+		if (padW > cropW) {
+			const uint8_t uVal = dstRow[cropW - 2];
+			const uint8_t vVal = dstRow[cropW - 1];
+			for (uint32_t x = cropW; x + 1 < padW; x += 2) {
+				dstRow[x] = uVal;
+				dstRow[x + 1] = vVal;
+			}
+		}
+	}
+	if (uvPadH > uvCropH) {
+		const uint8_t *lastUvRow = dstUV + static_cast<size_t>(uvCropH - 1) * dstPitch;
+		for (uint32_t row = uvCropH; row < uvPadH; ++row) {
+			std::memcpy(dstUV + static_cast<size_t>(row) * dstPitch, lastUvRow, padW);
+		}
+	}
+}
+
 bool ValidateNv12Dimensions(uint32_t width, uint32_t height, std::string *errOut)
 {
 	if (width < 16u || height < 16u) {
@@ -486,6 +536,11 @@ void VplEncoder::SetFatalNoAlloc(const char *reason, std::string *errOut) noexce
 	} catch (...) {
 	}
 	LogNoThrow(LogLevel::Error, reason);
+}
+
+void VplEncoder::MarkFatalFromCallback(const char *reason) noexcept
+{
+	SetFatalNoAlloc(reason ? reason : "Exception in OBS encode callback", nullptr);
 }
 
 void VplEncoder::SimulateFatalStateForTest(const std::string &reason)
@@ -1460,23 +1515,22 @@ bool VplEncoder::EncodeFrame(const RawNv12Frame &frame, EncodedPacket **outPacke
 	surfGuard.mapped = true;
 
 	const uint32_t pitch = static_cast<uint32_t>(surf->Data.Pitch);
+	const uint32_t alignedW = Align16(m_config.width);
+	const uint32_t alignedH = Align16(m_config.height);
 	if (!surf->Data.Y || !surf->Data.UV || pitch < m_config.width) {
 		SetFatal("Mapped VPL surface has invalid Y/UV pointers or pitch < width", errOut);
 		return false;
 	}
 
-	const uint32_t h = m_config.height;
-	const uint32_t uvH = h / 2u;
-	for (uint32_t row = 0; row < h; ++row) {
-		std::memcpy(surf->Data.Y + static_cast<size_t>(row) * pitch,
-			    frame.yPlane + static_cast<size_t>(row) * frame.yLinesize,
-			    m_config.width);
-	}
-	for (uint32_t row = 0; row < uvH; ++row) {
-		std::memcpy(surf->Data.UV + static_cast<size_t>(row) * pitch,
-			    frame.uvPlane + static_cast<size_t>(row) * frame.uvLinesize,
-			    m_config.width);
-	}
+	// Only pad within the encoder's aligned frame dimensions (bounded by surface Info if populated).
+	const uint32_t padW = (surf->Info.Width >= m_config.width)
+				      ? std::min<uint32_t>(alignedW, surf->Info.Width)
+				      : alignedW;
+	const uint32_t padH = (surf->Info.Height >= m_config.height)
+				      ? std::min<uint32_t>(alignedH, surf->Info.Height)
+				      : alignedH;
+	CopyNv12WithAlignedEdgePadding(frame, surf->Data.Y, surf->Data.UV, pitch, m_config.width,
+				       m_config.height, padW, padH);
 
 	mfxStatus unmapSt = surfGuard.UnmapNow();
 	if (unmapSt != MFX_ERR_NONE) {
@@ -1773,9 +1827,11 @@ void VplEncoder::Close() noexcept
 					return true;
 				};
 
+				bool flushAborted = false;
 				while (!m_slots.empty()) {
 					if (closeBudget.IsExpired()) {
 						m_lastCloseDiag.flushTimedOut = true;
+						flushAborted = true;
 						break;
 					}
 					size_t idleIdx = m_slots.size();
@@ -1786,8 +1842,10 @@ void VplEncoder::Close() noexcept
 						}
 					}
 					if (idleIdx == m_slots.size()) {
-						if (!syncOldestInFlight())
+						if (!syncOldestInFlight()) {
+							flushAborted = true;
 							break;
+						}
 						continue;
 					}
 					TaskSlot &slot = m_slots[idleIdx];
@@ -1799,6 +1857,7 @@ void VplEncoder::Close() noexcept
 						if (syncp == nullptr) {
 							m_lastCloseDiag.flushStatus =
 								MFX_ERR_UNDEFINED_BEHAVIOR;
+							flushAborted = true;
 							break;
 						}
 						try {
@@ -1808,6 +1867,7 @@ void VplEncoder::Close() noexcept
 							slot.inFlight = true;
 							m_lastCloseDiag.flushStatus =
 								MFX_ERR_MEMORY_ALLOC;
+							flushAborted = true;
 							break;
 						}
 						slot.syncp = syncp;
@@ -1826,16 +1886,21 @@ void VplEncoder::Close() noexcept
 								if (m_slots[m_inFlightOrder[pos]].syncp == syncp) {
 									matchedKnown = true;
 									for (size_t k = 0; k <= pos; ++k) {
-										if (!syncOldestInFlight())
+										if (!syncOldestInFlight()) {
+											flushAborted = true;
 											break;
+										}
 									}
 									break;
 								}
 							}
+							if (flushAborted)
+								break;
 							if (!matchedKnown) {
 								const uint32_t rem = closeBudget.RemainingMs();
 								if (rem == 0) {
 									m_lastCloseDiag.flushTimedOut = true;
+									flushAborted = true;
 									break;
 								}
 								const mfxStatus bst = m_ops.syncOp(
@@ -1843,26 +1908,32 @@ void VplEncoder::Close() noexcept
 									std::min<mfxU32>(rem, 100u));
 								if (bst < MFX_ERR_NONE) {
 									m_lastCloseDiag.flushStatus = bst;
+									flushAborted = true;
 									break;
 								}
 							}
 							continue;
 						}
 						if (!m_inFlightOrder.empty()) {
-							if (!syncOldestInFlight())
+							if (!syncOldestInFlight()) {
+								flushAborted = true;
 								break;
+							}
 						} else {
 							m_ops.sleepMs(1);
 						}
 						continue;
 					}
 					m_lastCloseDiag.flushStatus = st;
+					flushAborted = true;
 					break;
 				}
 
-				while (!m_inFlightOrder.empty()) {
-					if (!syncOldestInFlight())
+				while (!flushAborted && !m_inFlightOrder.empty()) {
+					if (!syncOldestInFlight()) {
+						flushAborted = true;
 						break;
+					}
 				}
 
 				m_lastCloseDiag.unfinishedInFlight = m_inFlightOrder.size();

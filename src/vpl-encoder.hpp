@@ -210,6 +210,13 @@ private:
 	Clock::time_point m_lastProgress;
 };
 
+// Copy NV12 planes and replicate border pixels into any non-16-aligned crop-outside
+// region [cropW..alignedW) / [cropH..alignedH) per Intel VPL encoding guidelines.
+// Zero extra work when cropW == alignedW && cropH == alignedH (e.g., 2560x1440).
+void CopyNv12WithAlignedEdgePadding(const RawNv12Frame &frame, uint8_t *dstY, uint8_t *dstUV,
+				    uint32_t dstPitch, uint32_t cropW, uint32_t cropH,
+				    uint32_t alignedW, uint32_t alignedH) noexcept;
+
 const char *MfxStatusToString(mfxStatus st) noexcept;
 
 // Per-instance VPL 2.x HEVC encoder owning its own ID3D11Device, ID3D11DeviceContext, mfxSession,
@@ -256,6 +263,10 @@ public:
 	const std::string &LastError() const noexcept { return m_lastError; }
 	size_t MaxPendingPackets() const noexcept { return m_maxPendingPackets; }
 	size_t PendingPacketCount() const noexcept { return m_pendingPackets.size(); }
+
+	// Non-throwing callback boundary hook: marks encoder fatal if an exception crosses
+	// the OBS encode callback so subsequent destroy() skips normal flush cleanly.
+	void MarkFatalFromCallback(const char *reason) noexcept;
 
 	// Test helper: mark fatal error state to verify fast teardown path.
 	void SimulateFatalStateForTest(const std::string &reason);
