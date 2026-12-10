@@ -343,7 +343,8 @@ def wait_rb_state(ws: ObsWsClient, expect_active: bool, timeout_s: float = 30.0)
     raise TimeoutError(f"Timed out waiting for ReplayBuffer outputActive={expect_active}")
 
 
-def verify_mp4(ffmpeg: Path, ffprobe: Path, path: Path, expect_audio_tracks: int, label: str) -> dict:
+def verify_mp4(ffmpeg: Path, ffprobe: Path, path: Path, expect_audio_tracks: int, label: str,
+               video_codec: str = "hevc") -> dict:
     require(path.exists() and path.stat().st_size > 1000, f"Missing/tiny file: {path}")
     info = json.loads(subprocess.check_output(
         [str(ffprobe), "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)],
@@ -351,12 +352,13 @@ def verify_mp4(ffmpeg: Path, ffprobe: Path, path: Path, expect_audio_tracks: int
     ))
     v_streams = [s for s in info["streams"] if s["codec_type"] == "video"]
     a_streams = [s for s in info["streams"] if s["codec_type"] == "audio"]
-    require(len(v_streams) == 1 and v_streams[0]["codec_name"] == "hevc",
-            f"{label}: expected one HEVC video stream")
+    require(len(v_streams) == 1 and v_streams[0]["codec_name"] == video_codec,
+            f"{label}: expected one {video_codec} video stream")
     require((v_streams[0]["width"], v_streams[0]["height"]) == (2560, 1440),
             f"{label}: unexpected video dimensions")
     require(len(a_streams) == expect_audio_tracks,
             f"{label}: expected {expect_audio_tracks} audio streams, found {len(a_streams)}")
+    require(all(stream["codec_name"] == "aac" for stream in a_streams), f"{label}: expected AAC audio")
 
     packets = json.loads(subprocess.check_output(
         [str(ffprobe), "-v", "error", "-show_packets", "-show_entries",
@@ -565,9 +567,9 @@ def run_soak_group(label: str, obs_root: Path, handle_tool: Path, out_dir: Path,
         disable_ws_config(obs_root)
 
     require(rc == 0, f"{label}: OBS exit code {rc} != 0")
-    if encoder_id == "obs_qsv_ma_hevc":
-        for cyc, sf in saved_files:
-            verify_mp4(ffmpeg, ffprobe, sf, 4, f"{label}_c{cyc}")
+    for cyc, sf in saved_files:
+        verify_mp4(ffmpeg, ffprobe, sf, 4, f"{label}_c{cyc}",
+                   video_codec="h264" if encoder_id == "obs_x264" else "hevc")
 
     csv_path = assert_under_sandbox(csv_path, "csv_path")
     csv_path.parent.mkdir(parents=True, exist_ok=True)
@@ -823,9 +825,13 @@ def main():
         st1 = ws.call("GetStats")
         rec3 = Path(r3.get("outputPath") or wait_new_mp4(out, bf, 20.0))
         verify_mp4(args.ffmpeg, args.ffprobe, rec3, 4, "E2E_Sustained15s_1440p60")
-        enc_skip = st1["outputSkippedFrames"] - st0["outputSkippedFrames"]
+        # libobs resets the output counters when the first video consumer connects.
+        # This recording starts with all previous outputs stopped.
+        enc_skip = st1["outputSkippedFrames"]
         ren_skip = st1["renderSkippedFrames"] - st0["renderSkippedFrames"]
-        print(f"  [SUSTAINED 15s] outputSkippedFrames={enc_skip}, renderSkippedFrames={ren_skip}, activeFps={st1['activeFps']:.2f}")
+        print(f"  [SUSTAINED 15s] outputSkippedFrames={enc_skip}, outputTotalFrames={st1['outputTotalFrames']}, "
+              f"renderSkippedFramesDelta={ren_skip}, activeFps={st1['activeFps']:.2f}")
+        require(st1["outputTotalFrames"] > 0, "Missing output frame statistics for sustained recording")
         require(enc_skip == 0, f"Expected 0 encoding skipped frames, got {enc_skip}")
         ws.close()
     finally:

@@ -36,7 +36,7 @@ class PortableVerifierTests(unittest.TestCase):
     def test_invalid_fourth_audio_track(self):
         streams = [{"index": 0, "codec_type": "video", "codec_name": "hevc",
                     "width": 2560, "height": 1440, "duration": "4"}]
-        streams.extend({"index": i, "codec_type": "audio", "duration": "4"} for i in range(1, 5))
+        streams.extend({"index": i, "codec_type": "audio", "codec_name": "aac", "duration": "4"} for i in range(1, 5))
         packets = [{"stream_index": i, "pts": t, "dts": t, "flags": "K"}
                    for i in range(5) for t in range(10)]
         for problem in ("missing timestamp", "track durations differ"):

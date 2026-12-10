@@ -35,3 +35,9 @@ Keep these hardware-proven invariants unless new empirical evidence supersedes t
 - Keep `docs/research/` focused on durable evidence and experiments; keep formal specs/designs/tasks in `openspec/`. Avoid duplicating task lists or detailed spec constants across `AGENTS.md`, OpenSpec, GitHub Issues, and extra markdown trackers.
 - Always distinguish **verified facts**, **experimental measurements**, **inferences**, and **unverified hypotheses**.
 - Use **repo-relative links** or **pinned upstream commit URLs** in all committed documents—never commit `file:///` links, personal absolute user paths, tokens, stream keys, unredacted logs, or large binaries (`_refs/`, `_sandbox/`, `build/`, media files).
+
+## 5. Long-term engineering quality
+
+- Prefer the smallest implementation that satisfies the verified contract. Keep correctness, resource ownership, performance, and maintainability explicit when making changes.
+- Treat measurements as evidence for a bounded decision. Separate observed cost from unverified performance hypotheses, and do not add compensating logic without a reproducible failure.
+- Before extending the encoder to another codec or pixel format, identify which lifecycle, device-binding, queue, and verification mechanisms are genuinely shared and which require codec-specific contracts. Avoid broad refactors while the current behavior is still being validated.
