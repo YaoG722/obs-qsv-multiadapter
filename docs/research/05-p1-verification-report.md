@@ -1,8 +1,8 @@
 # 05. P1 实现与全链路隔离验证报告
 
-> **验证日期**：2026-12-10（UTC+8，含 P1 代码审查修订与纯净对照组句柄归因复测）  
+> **验证日期**：2026-12-10（UTC+8，含 P1 复审局部收尾验证）  
 > **硬件与软件基线**：Windows 11 26H2 (`10.0.26300`)、Intel Core i5-14600K（UHD Graphics 770 驱动 `32.0.101.7095` / VPL API 2.15）+ Intel Arc B580（驱动 `32.0.101.9175` / VPL API 2.17，**HAGS 开启**）、OBS Studio `33.0.3` Portable（纯净版 `_sandbox/obs-clean/` 与插件测试版 `_sandbox/obs-portable/`，上游 commit `f2aa9ce69`）、`intel/libvpl` 静态链接（固定 commit `ec718e8ede859f16d29c3cdeba3a3025031bc83d`）、FFmpeg/ffprobe 独立软件解码校验。  
-> **隔离状态**：全程运行在工作区 `_sandbox/` 内，未修改宿主 OBS 安装目录、日常用户配置、系统驱动或 HAGS 设置。  
+> **隔离状态**：全程运行在工作区 `_sandbox/` 内，未修改宿主 OBS 安装目录、日常用户配置、系统驱动或 HAGS 设置；测试 runner 在运行时强制校验全部路径位于 `_sandbox/` 内、仅允许清理带专用标记的输出目录，并使用动态空闲端口 + 随机临时 WebSocket 密码（退出自动关闭服务）。  
 > **可复现测试资产**：见 `tests/unit_tests.cpp`、`tests/hw_matrix_tests.cpp`、`tests/integration/`（`obs_host_test.cpp`、`handle_diff_tool.cpp`、`run_portable_obs_suite.py` 及 `tests/integration/README.md`）。
 
 ---
@@ -13,7 +13,7 @@
 - **CMake 依赖门禁**：默认 `OBS_QSV_MA_BACKEND_ONLY=OFF` 强制要求构建 `obs-qsv-multiadapter.dll`（缺失 OBS 33 头文件或 `obs.lib` 时直接 `FATAL_ERROR`，仅在显式指定 `-DOBS_QSV_MA_BACKEND_ONLY=ON` 时允许跳过 DLL）。
 - **DLL 导出表**（`dumpbin /exports obs-qsv-multiadapter.dll`）：仅导出标准 OBS 33 模块入口 9 个符号（`obs_module_load`, `obs_module_unload`, `obs_module_ver`, `obs_module_set_pointer`, `obs_module_name`, `obs_module_description`, `obs_module_set_locale`, `obs_module_get_string`, `obs_module_free_locale`）。
 - **DLL 依赖表**（`dumpbin /dependents obs-qsv-multiadapter.dll`）：仅动态依赖 `obs.dll`、Windows 系统库（`d3d11.dll`, `dxgi.dll`, `ADVAPI32.dll`, `KERNEL32.dll`, `ole32.dll`）及标准 MSVC/UCRT；静态链接 `libvpl`，无任何外部 `libvpl.dll` 或 `w32-pthreads.dll` 依赖。
-- **异常安全边界**：`VplEncoder::Close()`、`~VplEncoder()`、`VplRuntime::NotifySessionClosed()`/`Shutdown()` 均声明 `noexcept`；全部 OBS C-ABI 回调函数（`obs_module_load`/`unload`、编码器生命周期/编码/属性回调）外层均设置 `try/catch` 与非分配日志兜底，避免 C++ 异常跨越 C ABI。
+- **异常安全边界**：`VplEncoder::Close()`、`~VplEncoder()`、`MarkFatalFromCallback()`、`VplRuntime::NotifySessionClosed()`/`Shutdown()` 均声明 `noexcept`；全部 OBS C-ABI 回调外层统一包裹 `try/catch` 与非分配日志兜底，且 `HevcEncode` 捕获异常时会标记后端 fatal 使后续 `destroy()` 跳过正常 flush 直接安全清理。
 - **插件包结构**：`_sandbox/obs-portable/plugins/obs-qsv-multiadapter/obs-qsv-multiadapter.dll` + `data/locale/{en-US,zh-CN}.ini`，Portable OBS 33.0.3 启动直接加载并正确显示中文本地化名称 `QuickSync HEVC (多适配器)`。
 
 ---
@@ -22,35 +22,43 @@
 
 ### 2.1 纯单元测试 (`qsv_ma_unit_tests.exe`) — **PASS**
 
-覆盖以下全部核心契约（均不依赖 GPU 驱动）：
-- **持久化键与 NV12 维度校验**：持久化硬件键格式化与合法性解析（拒绝非法 PCI BDF、空值、`"auto"`）；`ValidateNv12Dimensions` 拒绝奇数尺寸、小于 16 或对齐后超过 `uint16_t` 上界的宽高。
-- **三层确定性设备解析与非合并去重**：Tier 1 精确匹配、Tier 1 精确物理卡存在但不支持目标 Codec 时立即报错（不落入 Tier 2）、Tier 2 唯一物理型号 PCI 漂移重匹配并产出 `WARNING`、同物理 LUID 多 VPL 实现条目择优单选（**不跨 `implIdx` 做 OR 能力合并**）、同型号多物理卡（即便仅一卡支持 Codec）一律按歧义拒绝（Tier 3）、设备缺失拒绝不静默换卡。
-- **首次无配置预选**：OBS 渲染在 B580 时预选 UHD 770；渲染在 UHD 770 时预选 B580；OBS 视频未初始化（`nullopt`）时确定性回退至集成 Intel GPU。
-- **时间戳 90 kHz 换算**：`59.94 fps` (`60000/1001`) 5000 帧 1:1 无损往返及 B 帧负初始 DTS（`-1/-2/-3` 帧）、`frame_rate_divisor=2` (`60/2`) 及 `119.88 fps` (`120000/1001`) 无 `uint16_t` 截断。
-- **码流缓冲与 HEVC IDR 注入**：初始尺寸计算（`BufferSizeInKB * 1000 * max(1, BRCParamMultiplier)`）与安全翻倍上限保护；HEVC Annex-B IDR 逐项检查（完整包零重写、裸 IDR 注入、`AUD + IDR` 保持 `AUD -> VPS -> SPS -> PPS -> IDR`、`AUD + PPS + IDR` 仅补齐缺失 `VPS`/`SPS` 且零重复 `PPS`）。
-- **异步状态机与 `syncp` 所有权注入测试（`VplOps` 桩件）**：
-  - `MFX_WRN_DEVICE_BUSY` 返回已知在途 `syncp` 时按 FIFO 顺序排空 `0..pos` 保持解码序，绝不覆盖空闲槽位；
-  - `MFX_WRN_DEVICE_BUSY` 返回未知外部 `syncp` 时仅作等待屏障 `SyncOperation`（不绑定空闲槽、不伪造输出包、不刷新无进展预算，持续未知 `BUSY` 在预算耗尽后触发致命错误）；
-  - `MFX_WRN_IN_EXECUTION` 保持槽位 `inFlight` 且不重置无进展计时，后续 `MFX_ERR_NONE` 正常完成；
-  - 严格拒绝 `EncodeFrameAsync == MFX_ERR_NONE && syncp == nullptr` 与 `SyncOperation == MFX_ERR_NONE && DataLength == 0`。
+覆盖以下全部核心契约（不依赖 GPU 驱动）：
+- **持久化键、NV12 维度校验与对齐区边缘填充**：持久化硬件键格式化与合法性解析；`ValidateNv12Dimensions` 拒绝奇数/过小/溢出尺寸；`CopyNv12WithAlignedEdgePadding` 验证非 16 对齐尺寸（如 `1600x900`）仅复制对齐范围内 crop 外边缘像素（Y 复制末列/末行，UV 复制末 `(U,V)` 对/末行，不触碰 `alignedW` 之外内存，2560x1440 零额外开销）。
+- **三层确定性设备解析与非合并去重**：Tier 1 精确匹配、Tier 1 精确物理卡存在但不支持目标 Codec 时立即报错、Tier 2 唯一物理型号 PCI 漂移重匹配并产出 `WARNING`、同物理 LUID 多 VPL 实现择优单选（不跨 `implIdx` 做 OR 能力合并）、同型号多物理卡一律按歧义拒绝、设备缺失拒绝不静默换卡。
+- **首次无配置预选、90 kHz 时间戳、缓冲扩容与 AUD 安全 IDR 注入**：覆盖 B580/UHD/未初始化回退、`59.94 fps` 5000 帧无损往返与 B 帧负初始 DTS、`frame_rate_divisor=2`、`119.88 fps`、`BufferSizeInKB * 1000 * max(1, BRCParamMultiplier)` 扩容上限，以及 IDR 逐项补齐缺失 `VPS`/`SPS`/`PPS`。
+- **异步状态机、`syncp` 所有权与 `Close()` 罕见错误路径（`VplOps` 桩件）**：
+  - `MFX_WRN_DEVICE_BUSY` 已知在途 `syncp` 按 FIFO 排空 `0..pos` 维持解码序；未知外部 `syncp` 仅作等待屏障（不绑定空闲槽、不产出包、不刷新无进展预算，持续未知 `BUSY` 超时退出）；
+  - `MFX_WRN_IN_EXECUTION` 保持槽位 `inFlight` 且不重置计时；严格拒绝 `MFX_ERR_NONE && syncp == nullptr` 与 `SyncOperation == MFX_ERR_NONE && DataLength == 0`；
+  - `Close()` 在 `BUSY` 已知槽同步返回致命错误（如 `MFX_ERR_DEVICE_FAILED`）后立即中止整个 flush 循环并跳过尾部同步循环，直接进入 `MFXVideoENCODE_Close` -> `MFXClose`（不二次提交 `NULL`、不重复同步）；
+  - `MarkFatalFromCallback()` 标记后 `Close()` 跳过正常 flush。
 
-### 2.2 双卡物理发现、`NO-DRAIN`/`WITH-DRAIN` 与部分初始化失败压测 (`qsv_ma_hw_tests.exe`) — **PASS**
+### 2.2 双卡物理发现、`NO-DRAIN` 压测与 Arc B580 80 轮分段内存核实 (`qsv_ma_hw_tests.exe`) — **PASS**
 
 - **适配器发现（Task 2.3）**：仅返回 2 张去重物理 Intel GPU：
   - `Intel(R) UHD Graphics 770 (iGPU, PCI 00:02.0)` — `pci:8086:a780:d0001458@0000:00:02.0`, `implIdx=1`, `API=2.15`, `HEVC=Y AVC=Y AV1=N`
   - `Intel(R) Arc(TM) B580 Graphics (dGPU, PCI 03:00.0)` — `pci:8086:e20b:21151ef7@0000:03:00.0`, `implIdx=0`, `API=2.17`, `HEVC=Y AVC=Y AV1=Y`
   - 自动排除 `GameViewer Virtual Display Adapter` 同名 IDD 虚拟副本与 `Microsoft Basic Render Driver`；B580 渲染场景下默认预选 UHD 770。
-- **双卡 25 轮 `NO-DRAIN`（OBS `destroy()` 真实停止路径）与 `WITH-DRAIN` 压测 + 20 轮部分初始化失败压测（Task 3.1 / B2）**：
+- **双卡 25 轮 `NO-DRAIN`（OBS `destroy()` 真实停止路径）/`WITH-DRAIN` 与 20 轮部分初始化失败压测（Task 3.1 / B2）**：
 
-| 压测项 | 轮次 | 停止路径 | 句柄变化 (`c5 -> end`) | 句柄增量 | 私有内存变化 (`c5 -> end`) | `ActiveSessionCount` |
+| 压测项 | 轮次 | 停止路径 | 句柄变化 (`c5 -> end`) | 句柄增量 | `50ms` 瞬时私有内存差值 | `Close` 诊断与会话状态 |
 |---|---|---|---|---|---|---|
-| `UHD770_ICQ_B2_WithDrain` | 25 | `WITH-DRAIN` | `191 -> 191` | **`0`** | `+2 MB` | `0` |
-| `UHD770_ICQ_B2_NoDrain` | 25 | `NO-DRAIN`（OBS `destroy`） | `191 -> 191` | **`0`** | `-27 MB` | `0` |
-| `ArcB580_ICQ_B2_NoDrain` | 25 | `NO-DRAIN`（OBS `destroy`） | `191 -> 191` | **`0`** | `+60 MB` | `0` |
-| `ArcB580_CBR_LAFallback_NoDrain` | 25 | `NO-DRAIN`（含 LA 有界重试） | `191 -> 191` | **`0`** | `+1 MB` | `0` |
-| `PartialInit_Cleanup`（非法维度/不完整 Init） | 20 | 失败 RAII 清理 | `191 -> 191` (`c5->c20`) | **`0`** | 平稳 | **`0`** |
+| `UHD770_ICQ_B2_WithDrain` | 25 | `WITH-DRAIN` | `191 -> 191` | **`0`** | `+2 MB` | `Close=NONE`, `activeSessions=0` |
+| `UHD770_ICQ_B2_NoDrain` | 25 | `NO-DRAIN`（OBS `destroy`） | `191 -> 191` | **`0`** | `-27 MB` | `Close=NONE`, `activeSessions=0` |
+| `ArcB580_ICQ_B2_NoDrain` | 25 | `NO-DRAIN`（OBS `destroy`） | `191 -> 191` | **`0`** | `+60 MB`（见下方 80 轮等时静置核实） | `Close=NONE`, `activeSessions=0` |
+| `ArcB580_CBR_LAFallback_NoDrain` | 25 | `NO-DRAIN`（含 LA 有界重试） | `191 -> 191` | **`0`** | `+1 MB` | `Close=NONE`, `activeSessions=0` |
+| `PartialInit_Cleanup`（非法维度/不完整 Init） | 20 | 失败 RAII 清理 | `191 -> 191` (`c5->c20`) | **`0`** | 平稳 | 全部释放, `activeSessions=0` |
 
-> 注：以上 `NO-DRAIN` 压测在 `Close()` 前主动保留在途与重排未排空帧，真实覆盖 OBS `destroy()` 在未调用 `Drain()` 时执行内部有界 flush（1000 ms 预算）并释放全部 VPL 与 D3D11 资源的路径，双卡及 Arc LA 回退重试路径均为严格 **`handle_delta = 0`**。
+- **Arc B580 ICQ `NO-DRAIN` 独立进程 80 轮分段内存核实（`qsv_ma_hw_tests.exe --b580-mem-soak 80`）**：
+  - 针对 25 轮短测中 `50ms` 瞬时采样观察到的 `+60 MB`，采用独立进程跑满 80 轮并对暖机点 `c5` 与终点 `c80` 执行**同等 `+5s`/`+15s` 静置**及每 10 轮中间采样：
+
+| 采样点 | `50ms` 瞬时句柄 | `50ms` 瞬时私有内存 | `+5s` 静置私有内存 | `+15s` 静置句柄 / 私有内存 |
+|---|---|---|---|---|
+| **c5（暖机）** | `191` | `149 MB` | **`31 MB`**（延迟释放 ~118 MB） | `191` / **`31 MB`** |
+| c10 / c20 / c30 / c40 / c50 | `191` | `152 / 153 / 151 / 151 / 151 MB` | — | — |
+| c60 / c70 | `191` | `160 / 161 MB` | — | — |
+| **c80（终点）** | `191` | `161 MB` | **`43 MB`**（延迟释放 ~118 MB） | `191` / **`43 MB`** |
+
+  - **结论 [实测事实]**：Arc B580 驱动/堆在 `Close()` 后约 5 秒内会延迟回收约 `118 MB` 私有内存；此前 25 轮 `+60 MB` 源于 `50ms` 瞬时采样落在了后台回收窗口前后。延长至 80 轮（75 轮有效计数）后，`50ms` 瞬时值在 `149–161 MB` 平台内保持平稳，等时 `+15s` 静置值为 `31 -> 43 MB`（`+12 MB` / 75 轮，即有限缓存，无持续线性增长），全程句柄严格 `191 -> 191 (delta = 0)`（注：`activeSessions=0` 仅作为内部计数核对，资源释放结论以进程句柄/静置内存与 `MFXVideoENCODE_Close`/`MFXClose == MFX_ERR_NONE` 共同佐证）。
 
 ### 2.3 双卡严格编码矩阵 + FFmpeg 独立软件解码 (`Task 3.4`) — **15 份码流解码检查全部 PASS**
 
@@ -72,7 +80,7 @@
 | `uhd_repeat_headers_3gops` | UHD 770 | `repeat_headers=true`, 30fps, keyint=1, 100 帧 | 4 个 IDR 均精确含 1 VPS + 1 SPS + 1 PPS（顺序完好） | 100 / 4 | `1280x720`, 100 帧, 0 错 |
 | ↳ `uhd_repeat_headers_from_idr2`（截断码流） | UHD 770 | 从第 2 个 IDR 截断起播（**不拼接 extra_data**） | 独立可解码 | 70 | `1280x720`, 70 帧, 0 错 |
 | ↳ `uhd_repeat_headers_from_idr3`（截断码流） | UHD 770 | 从第 3 个 IDR 截断起播（**不拼接 extra_data**） | 独立可解码 | 40 | `1280x720`, 40 帧, 0 错 |
-| `uhd_post_fatal_restart`（模拟故障态） | UHD 770 | 注入故障态 `Close()` 耗时 **12 ms** (`normalFlushAttempted=0`) 后重启 | 跳过二次 60s 等待并干净重启编码（注：为状态机模拟故障，非真实 GPU 硬件挂死） | 20 / 1 | `1280x720`, 20 帧, 0 错 |
+| `uhd_post_fatal_restart`（模拟故障态） | UHD 770 | 注入故障态 `Close()` 耗时 **12 ms** (`normalFlushAttempted=0`) 后重启 | 跳过二次 60s 等待并干净重启编码（状态机模拟故障，非真实 GPU 挂死） | 20 / 1 | `1280x720`, 20 帧, 0 错 |
 
 ---
 
@@ -82,7 +90,7 @@
 1. **GPU 持久化与失效键保护（B3）**：首次未保存配置经 `obs_properties_apply_settings` 后，自动将 `adapter_id` 具象化为用户值 `pci:8086:a780:d0001458@0000:00:02.0`；已保存不可用键 `pci:8086:dead:12345678@0000:09:00.0` 在 UI 下拉中保留为 `[Unavailable]` / `[不可用]` 且不被回调改写，启动时返回失败并通过 `obs_encoder_set_last_error()` 输出清晰报错，绝不静默换卡。
 2. **同进程官方 `obs_qsv11_hevc` + `obs_qsv_ma_hevc` 并发双路编码（Q3）**：同时在 `2560x1440@60` 运行 2.5s，`obs_qsv_ma_hevc`（UHD 770）产出 `143` 包（`2` IDR, `dtsMono=1`, `lastPTS=144`），官方 `obs_qsv11_hevc`（B580）产出 `147` 包（`2` IDR, `dtsMono=1`, `lastPTS=146`），双方独立关闭且 `obs_shutdown()` 干净卸载。
 3. **共享编码器并发（S3）**：双输出共享同一 `obs_qsv_ma_hevc`，先停止输出 A（`52` 包），输出 B 持续从 `52` 包平滑增长至 `112` 包且 `dtsMono=1`。
-4. **真实 `obs_encoder_set_frame_rate_divisor(enc, 2)` 实测（Q2）**：在真实 60 fps `libobs` 管线下对编码器设置 `frame_rate_divisor=2`，协商日志确认 `2560x1440 @60/2, divisor=2`、`1.5s` 输出 `39` 包、`allEvenPts=1`、`dtsMono=1`。
+4. **真实 `obs_encoder_set_frame_rate_divisor(enc, 2)` 实测（Q2）**：在真实 60 fps `libobs` 管线下设置 `frame_rate_divisor=2`，协商日志确认 `2560x1440 @60/2, divisor=2`、`1.5s` 输出 `39` 包、`allEvenPts=1`、`dtsMono=1`。
 5. **实时 VBR / CQP 烟雾验证**：`VBR`（`53` 包，`LA=30`）、`CQP`（`53` 包）均 `dtsMono=1`。
 6. **输入格式边界（S1）**：`VIDEO_FORMAT_BGRA` 8-bit SDR 经 `get_video_info` 请求 `NV12` 正常转换编码（`40` 包）；`VIDEO_FORMAT_P010` + `VIDEO_CS_2100_PQ` 在创建期清晰拦截并返回本地化报错。
 
@@ -102,7 +110,7 @@
    - 独立回放（`replay_buffer` / `obs-ffmpeg-mux`）：`236` 视频包、`4` 音轨、封装时长 `3.933s / 3.925s`、首帧 IDR `K__`、DTS 单调、0 解码错。
    - 共享编码器并发（录制 + 回放共用 `obs_qsv_ma_hevc`）：录制中途停止（`144` 视频包、`2.400s / 2.368s`）后，回放保持活动并继续保存（`656` 视频包、`10.933s / 10.923s`），两份成片均 4 音轨、0 解码错。
    - > **验证口径说明**：上述自动化检验的是音视频轨封装时长一致性（`|v_dur - a_dur| < 1.0s`）、DTS 单调性、PTS 无重复及全量软件解码零错，**并非**基于闪烁/蜂鸣测试源的感知级音画内容同步测量。
-3. **15 秒受控 1440p60 持续负载（P1 烟雾验证）**：
+3. **15 秒受控静态源 1440p60 持续负载（P1 烟雾验证）**：
    - `895` 视频包（`14.917s / 14.891s`，4 音轨，0 解码错），**`outputSkippedFrames = 0`**、**`renderSkippedFrames = 0`**、`activeFps = 60.00`；OBS 退出码 `0`。
    - > **验证口径说明**：15 秒静态测试源持续录制仅作为 P1 编码管线功能与基础吞吐烟雾检查；长时真实游戏场景下的帧时间/性能评测留待 P3。
 
@@ -110,44 +118,42 @@
 
 ## 5. B1 纯净对照组内核句柄归因与 52 轮复测 [实测事实 + 上游源码证实]
 
-### 5.1 为什么必须做纯净对照归因
+### 5.1 归因对照矩阵（含手动 GUI 零 WebSocket、纯 `libobs` 与原生 QSV 正常间隔复测）
 
-前期观察到 52 轮 OBS 回放启停中，无论使用 `obs_x264` 还是修复内部 flush 后的 `obs_qsv_ma_hevc`，进程总句柄均以约 `+1.8 ~ +2.0 handles/cycle` 增长。为严谨区分“上游 OBS 33.0.3 自身基线”、“`obs-websocket` 自动化链路”与“本插件贡献”，我们额外解压一份**从未部署过任何第三方插件或 Lua 脚本的纯净官方 OBS 33.0.3 Portable**（`_sandbox/obs-clean/`，仅含官方自带 22 个模块），并编写只读每进程句柄类型采集工具（`tests/integration/handle_diff_tool.cpp`，调用 `NtQueryInformationProcess(ProcessHandleInformation=51)` + `NtQueryObject(ObjectTypeInformation)`）及纯 `libobs` 最小复现程序，完成全维度对照。
+使用全新解压、从未部署本插件或任何第三方脚本的官方 OBS 33.0.3（`_sandbox/obs-clean/`，仅官方自带 22 个内置模块）、已入库的纯 `libobs` 归因模式（`qsv_ma_obs_host_test.exe --pure-libobs-attribution 15`）及只读每进程句柄对象类型检查工具（`qsv_ma_handle_diff.exe`，调用 `NtQueryInformationProcess(ProcessHandleInformation=51)` + `NtQueryObject(ObjectTypeInformation)`）完成全维度对照：
 
-### 5.2 分组归因对照矩阵（含已加载模块与内核对象类型差值）
-
-| 组别 | 测试环境与已加载模块 | 编码器 / 操作模式 | 暖机后句柄变化 (`c5 -> end`) | 停后 `+15s` 静置 | 句柄斜率 | 内核对象类型差值 (`c5 -> end` / `+15s`) | 存活线程变化 |
+| 组别 | 测试环境与已加载模块 | 编码器 / 操作模式 | 句柄变化 | 停后 `+15s` 静置 | 句柄斜率 | 内核对象类型差值 | 存活线程变化 |
 |---|---|---|---|---|---|---|---|
-| **Group A（纯 `libobs` 零 WebSocket / 零插件）** | 仅 `obs.dll` + `obs-x264.dll` + `obs-ffmpeg.dll`（无 `obs-websocket.dll`、无 Qt、无本插件） | `obs_x264` / `replay_buffer` `start_stop_only`（15 轮） | `453 -> 473` (`+20`, 10 轮) | — | **`+2.00/轮`** | **`Event: +10, Thread: +10`**（其余全部对象类型 **`0`**） | 稳定 |
-| **Group B1（纯净官方 OBS，无本插件）** | `_sandbox/obs-clean/`（22 个官方内置模块，零本插件、零 Lua） | `obs_x264` / `start_stop_only`（15 轮） | `1851 -> 1871` (`+20`) | `1865` (`+14`) | **`+2.00/轮`** | `Event: +10, Thread: +10`（+15s: `Event:+8, Thread:+8, IoCompletion:-2`） | `45 -> 40` |
-| **Group B2（纯净官方 OBS，仅保存不重启）** | `_sandbox/obs-clean/`（22 个官方内置模块，零本插件） | `obs_x264` / `save_only`（15 次 `SaveReplayBuffer`，不停止回放） | `1880 -> 1880` (`+0`) | `1880` (`+0`) | **`+0.00/轮`** | **`{}`（完全 0 变化）** | 稳定 |
-| **Group B3（纯净官方 OBS，保存+重启）** | `_sandbox/obs-clean/`（22 个官方内置模块，零本插件） | `obs_x264` / `save_restart`（12 轮） | `1872 -> 1882` (`+10`, 8 轮) | `1882` (`+10`) | `+1.25/轮` | `Event: +6, Thread: +6, IoCompletion: -2` | 稳定 |
-| **Group C（加载本插件但仍用 `obs_x264`）** | `_sandbox/obs-portable/`（22 个官方模块 + `obs-qsv-multiadapter.dll`） | `obs_x264` / `start_stop_only`（15 轮） | `1889 -> 1909` (`+20`) | `1903` (`+14`) | **`+2.00/轮`** | `Event: +10, Thread: +10`（与 Group B1 逐项完全相同，加载本插件与 `mfxLoader` 增量 **`+0.00`**） | 稳定 |
-| **Group D1（纯净官方 OBS + 官方 `obs-qsv11`）** | `_sandbox/obs-clean/`（零本插件） | 官方 `obs_qsv11_hevc`（Arc B580）/ `start_stop_only`（15 轮） | `2264 -> 3049` (**`+785`**) | `3049`（零回收） | **`+78.50/轮`** | `Event:+508, Thread:+208, IoCompletion:+48, TypeIdx_56:+20, Section:+1` | **`66 -> 341`**（持续暴涨） |
-| **Group D2（本插件 `obs_qsv_ma_hevc`）** | `_sandbox/obs-portable/`（22 个官方模块 + `obs-qsv-multiadapter.dll`） | `obs_qsv_ma_hevc`（UHD 770）/ `start_stop_only`（15 轮） | `1891 -> 1905` (`+14`) | `1905` (`+14`) | `+1.40/轮` | `Event: +8, Thread: +8, IoCompletion: -2`（与 Group B1 `+15s` 完全一致） | 稳定 |
+| **Group A1（纯净官方 GUI，人工手动点击，WebSocket 关闭）** | `_sandbox/obs-clean/`（22 官方模块，**`obs-websocket` 服务关闭**，零本插件、零脚本） | `obs_x264` / 人工点击「启动/停止回放缓存」连续 8 轮（两次独立手动测试） | 测 1（前 4 轮）:`1802->1804->1806->1808`（每轮 `+2`）；测 2（第 3–8 轮线程池稳定后）:`1840->1842->1844->1846->1848->1850`（连续 5 次精确 `+2`） | `h_rest5=1850`（与前序 `+2/轮` 连续） | **`+2.00/轮`**（稳态段） | `c2->c7`: `Event:+3, Thread:+3, IoCompletion:-2`（含启动期 5 个工作线程退出后净增 `+1 Event + +1 Thread`/次） | 稳定（`34` / `37`） |
+| **Group A2（纯 `libobs` 零 WebSocket / 零 Qt / 零插件）** | `qsv_ma_obs_host_test.exe --pure-libobs-attribution 15`（仅 `obs.dll + obs-x264.dll + obs-ffmpeg.dll`） | `obs_x264` / `replay_buffer` `start_stop_only`（15 轮） | `c5=448 -> c15=468`（`+20`, 10 轮，每轮精确 `+2`） | — | **`+2.00/轮`** | **`Event: +10, Thread: +10`**（其余全部对象类型 `0`） | 稳定 |
+| **Group B1（纯净官方 OBS，无本插件）** | `_sandbox/obs-clean/`（22 官方模块，零本插件） | `obs_x264` / `start_stop_only`（15 轮） | `1851 -> 1871` (`+20`) | `1865` (`+14`) | `+2.00/轮` | `Event:+10, Thread:+10`（+15s: `Event:+8, Thread:+8, IoCompletion:-2`） | `45 -> 40` |
+| **Group B2（纯净官方 OBS，仅保存不重启）** | `_sandbox/obs-clean/`（22 官方模块，零本插件） | `obs_x264` / `save_only`（15 次 `SaveReplayBuffer`，不停止回放） | `1880 -> 1880` (`+0`) | `1880` (`+0`) | **`+0.00/轮`** | `{}`（完全 0 变化） | 稳定 |
+| **Group C（加载本插件但仍用 `obs_x264`）** | `_sandbox/obs-portable/`（22 官方模块 + `obs-qsv-multiadapter.dll`） | `obs_x264` / `start_stop_only`（15 轮） | `1889 -> 1909` (`+20`) | `1903` (`+14`) | `+2.00/轮` | `Event:+10, Thread:+10`（相对 B1 未检测到额外增长） | 稳定 |
+| **Group D1a（纯净官方 OBS + 原生 `obs_qsv11_hevc`，正常间隔复测）** | `_sandbox/obs-clean/`（零本插件，`--mode qsv11-normal`） | 官方 `obs_qsv11_hevc`（Arc B580）/ **`2.5s` 运行 + 等待完全停止 + `2.0s` 间隔**（8 轮，`c2->c8` 共 6 轮） | `2029 -> 2497` (**`+468`**) | `2487` (**`+458`**，几乎无回收) | **`+76.33/轮`**（+15s） | `Event:+301, Thread:+123, IoCompletion:+27, TypeIdx_56:+12` | **`86 -> 201 -> +15s:200`**（约 `+19` 存活线程/轮；内存 `279.6 -> 392.2 MB`） |
+| **Group D2（本插件 `obs_qsv_ma_hevc`）** | `_sandbox/obs-portable/`（22 官方模块 + `obs-qsv-multiadapter.dll`） | `obs_qsv_ma_hevc`（UHD 770）/ `start_stop_only`（15 轮） | `1891 -> 1905` (`+14`) | `1905` (`+14`) | `+1.40/轮` | `Event:+8, Thread:+8, IoCompletion:-2` | 稳定 |
 
-> 注：纯净组 `_sandbox/obs-clean/` 实际加载的 22 个官方模块（见 OBS 日志 `Loaded Modules:`）为：`win-wasapi.dll`, `win-dshow.dll`, `win-capture.dll`, `vlc-video.dll`, `text-freetype2.dll`, `rtmp-services.dll`, `obs-x264.dll`, `obs-websocket.dll`, `obs-webrtc.dll`, `obs-vst.dll`, `obs-transitions.dll`, `obs-text.dll`, `obs-qsv11.dll`, `obs-outputs.dll`, `obs-filters.dll`, `obs-ffmpeg.dll`, `obs-browser.dll`, `nv-filters.dll`, `image-source.dll`, `frontend-tools.dll`, `decklink-output-ui.dll`, `decklink-captions.dll`, `coreaudio-encoder.dll`（其中测试组 `_sandbox/obs-portable/` 仅比纯净组多 `obs-qsv-multiadapter.dll` 1 个模块；而 Group A 纯 `libobs` 进一步排除了 `obs-websocket.dll` 与 Qt 前端）。
+> **说明**：
+> - Group A1 手动点击实验直接验证了“用户正常使用原版官方 OBS（无 `obs-websocket` 服务、无第三方插件、无脚本）手动点击启停回放缓存”同样出现每次停止 `+2` 句柄的残留（`obs-websocket` 仅加载模块、日志确认 `WebSocketServer::Start` 从未执行）。
+> - Group D1a 正常间隔复测证实：本机纯净官方 OBS `33.0.3` 搭配原生 `obs_qsv11_hevc`（Arc B580 驱动 `32.0.101.9175`）在 2.5s 运行 + 2.0s 停止间隔及停后 +15s 静置下，依然稳定复现 `+76.33 handles/cycle`、存活线程 `86 -> 200` 与私有内存 `279.6 -> 392.2 MB` 的显著增长，并非 0.3s 快速启停伪影。本报告仅将其作为本机实测对比现象记录，不凭句柄类型计数推断单一底层 VPL 泄漏机制，亦不修改原生日常 OBS。
 
-### 5.3 上游 OBS 33.0.3 源码精确根因定位 [源码实证]
+### 5.2 上游 OBS 33.0.3 源码根因定位 [源码实证]
 
-对照 OBS Studio `33.0.3`（`f2aa9ce69`）源码 `libobs/obs-output.c`：
-- `obs_output_end_data_capture_internal` 启动 `end_data_capture_thread` 并将 `output->end_data_capture_thread_active` 设为 `true`（`libobs/obs-output.c:2907-2911`）。
-- 线程函数 `end_data_capture_thread` 在退出前主动执行 `os_atomic_set_bool(&output->end_data_capture_thread_active, false)`（`libobs/obs-output.c:2870`），但**未调用 `pthread_detach`**。
-- 后续输出重启与销毁处的清理守卫 `if (data_capture_ending(output)) pthread_join(output->end_data_capture_thread, NULL)`（`libobs/obs-output.c:302, 2574, 2907`）均因该标志已为 `false` 而跳过 `pthread_join`。
-- 在 Windows `w32-pthreads` 下，每个未 `join`/未 `detach` 的已结束线程固定残留 **1 个已终止 `Thread` 句柄 + 1 个内部 `Event` 句柄 = 精确 `+2 handles`**。这完美解释了为何 Group A（纯 `libobs`）、Group B1（纯净官方 OBS）每轮精确增加 `Event: +1, Thread: +1`、存活线程数不涨，且不停止输出的 Group B2（`SaveReplayBuffer` only）严格为 **`+0 handles`**。
+对照 OBS Studio `33.0.3`（`f2aa9ce69`）源码 `libobs/obs-output.c:2834-2923`：
+- `end_data_capture_thread` 退出前执行 `os_atomic_set_bool(&output->end_data_capture_thread_active, false)`（L2870），且线程创建后未调用 `pthread_detach`。
+- 启动/销毁处的清理守卫 `if (data_capture_ending(output)) pthread_join(output->end_data_capture_thread, NULL)`（L302, L2574, L2907）因此跳过 `pthread_join`。
+- 在 Windows `w32-pthreads` 下，每个未 `join`/未 `detach` 的已结束线程固定残留 1 个已终止 `Thread` 句柄 + 1 个内部 `Event` 句柄 = `+2 handles`，与 Group A1（手动 GUI）、Group A2（纯 `libobs`）、Group B1（+2/轮，存活线程不涨）及 Group B2（仅保存不停止 +0）完全吻合。
 
-### 5.4 52 轮同条件纯净对照压测与独立复测 (`run_portable_obs_suite.py --mode b1-soak50`) — **2/2 PASS**
+### 5.3 52 轮同条件纯净对照压测与独立复测 (`run_portable_obs_suite.py --mode b1-soak50`) — **2/2 PASS**
 
-对“纯净官方 OBS 33.0.3 (`_sandbox/obs-clean/`, 零本插件, `obs_x264`)”与“本插件 `obs_qsv_ma_hevc` (`_sandbox/obs-portable/`, UHD 770, `ICQ=28`)”执行完整 52 轮启停 + 每 10 轮保存 MP4 + 停后 `+5s`/`+15s` 静置观测，并**独立复测一次**：
+对“纯净官方 OBS 33.0.3 (`_sandbox/obs-clean/`, 零本插件, `obs_x264`)”与“本插件 `obs_qsv_ma_hevc` (`_sandbox/obs-portable/`, UHD 770, `ICQ=28`)”执行完整 52 轮启停 + 每 10 轮保存 MP4 + 等时停后 `+5s`/`+15s` 静置观测，并独立复测一次（主验收以等时 `+15s` 静置对照、对象类型差值及独立后端结果为准）：
 
 | 轮次 | 对照组 | 暖机 `c5` | 结束 `c52` | `+5s` 静置 | **`+15s` 静置** | `+15s` 净增量（47 轮） | `+15s` 内核对象类型差值 | 存活线程 | 私有内存 (`c5->c52`) | 退出码 |
 |---|---|---|---|---|---|---|---|---|---|---|
 | **Run #1** | 纯净官方 OBS (`obs_x264`, 零插件) | `1876` | `1955` | `1955` | **`1955`** | `+79` (`+1.68/轮`) | `ALPC:-4, Event:+43, IoComp:-3, Thread:+44, Timer:-1` | `46 -> 39` | `230.5 -> 231.5 MB` | `0` |
-| **Run #1** | 本插件 `obs_qsv_ma_hevc` (UHD 770) | `1891` | `1979` | `1979` | **`1969`** | **`+78` (`+1.66/轮`)** | **`ALPC:-4, Event:+42, IoComp:-3, Thread:+44, Timer:-1`** | `46 -> 42` | `407.0 -> 402.2 MB` | `0` |
+| **Run #1** | 本插件 `obs_qsv_ma_hevc` (UHD 770) | `1891` | `1979` | `1979` | **`1969`** | **`+78` (`+1.66/轮`)** | `ALPC:-4, Event:+42, IoComp:-3, Thread:+44, Timer:-1` | `46 -> 42` | `407.0 -> 402.2 MB` | `0` |
 | **Run #2（复测）** | 纯净官方 OBS (`obs_x264`, 零插件) | `1874` | `1953` | `1953` | **`1953`** | `+79` (`+1.68/轮`) | `ALPC:-4, Event:+43, IoComp:-3, Thread:+44, Timer:-1` | `46 -> 39` | `228.7 -> 228.7 MB` | `0` |
-| **Run #2（复测）** | 本插件 `obs_qsv_ma_hevc` (UHD 770) | `1891` | `1979` | `1979` | **`1969`** | **`+78` (`+1.66/轮`)** | **`ALPC:-4, Event:+42, IoComp:-3, Thread:+44, Timer:-1`** | `46 -> 41` | `429.4 -> 412.5 MB` | `0` |
+| **Run #2（复测）** | 本插件 `obs_qsv_ma_hevc` (UHD 770) | `1891` | `1979` | `1979` | **`1969`** | **`+78` (`+1.66/轮`)** | `ALPC:-4, Event:+42, IoComp:-3, Thread:+44, Timer:-1` | `46 -> 41` | `429.4 -> 412.5 MB` | `0` |
 
 > **关键结论**：
-> 1. 两次独立 52 轮实验呈现**逐句柄级完全可复现性**：停后 `+15s`（Windows 线程池空闲回收后），本插件 UHD 770 的净增量在两轮中均为 `+78`（`+1.66/轮`），比同条件纯净官方 OBS 33.0.3（`+79`，`+1.68/轮`）还少 1 个句柄，对象类型差值完全重合（仅来自上游 `libobs/obs-output.c:2870` 的 `+44 Thread` + `+42~43 Event`）。
-> 2. 两次 52 轮期间在 `c1/c10/c20/c30/c40/c50/c52` 保存的全部 14 份（每轮 7 份）回放 `.mp4` 均通过 `ffprobe` + `ffmpeg -v error -xerror` 校验（4 音轨、首帧 IDR `K__`、DTS 单调、0 解码错）。
-> 3. 因此，**整个 OBS 33.0.3 进程基线因上游 `end_data_capture_thread` 并非平稳（`+2/轮`），而本插件自身相对纯净官方 OBS 的增量句柄为严格 `0.00/轮`**（同时独立后端 25 轮双卡 `NO-DRAIN`/`WITH-DRAIN` 与 20 轮 partial-Init 句柄增量均为严格 `0`，远优于官方 `obs_qsv11_hevc` 在本机实测的 `+78.50 handles/cycle` 与线程暴涨）。本项目遵循不修补上游 `libobs` 的范围边界，已在 OpenSpec 验收说明中如实区分上游 OBS 基线与插件零增量。
+> 1. 两次独立 52 轮实验在停后等时 `+15s` 静置下均为 `+79`（纯净官方 OBS） vs `+78`（本插件 UHD 770），对象类型增长模式一致（仅相差 1 个 `Event`，无其他对象类型新增），存活线程平稳、静置私有内存略降，全部 14 份（每轮 7 份）回放 `.mp4` 均通过 `ffprobe` + `ffmpeg -v error -xerror` 校验。
+> 2. 结合独立后端双卡 25 轮 `NO-DRAIN`/`WITH-DRAIN`、20 轮 partial-Init 及 Arc B580 80 轮等时静置压测（全部 `handle_delta = 0`、无持续线性内存增长），在当前测试条件下**未检测到本插件引入持续性额外句柄、线程或私有内存残留**。本项目不修补上游 `libobs`，已在 OpenSpec 验收说明中如实区分上游 OBS 33.0.3 基线与本插件自身增量。
