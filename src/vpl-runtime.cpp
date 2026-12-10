@@ -124,6 +124,28 @@ bool ParseHexField(const char *p, size_t len, uint32_t &out) noexcept
 	return true;
 }
 
+// Returns true if candidate `a` should replace `current` for the same physical LUID
+// without fabricating/OR-merging codec capabilities across distinct implementation indices.
+bool IsBetterImplementationForLuid(const AdapterInfo &candidate,
+				   const AdapterInfo &current) noexcept
+{
+	if (candidate.supportsHevc != current.supportsHevc)
+		return candidate.supportsHevc;
+	if (candidate.apiMajor != current.apiMajor)
+		return candidate.apiMajor > current.apiMajor;
+	return candidate.apiMinor > current.apiMinor;
+}
+
+struct ScopedImplDescRelease {
+	mfxLoader loader = nullptr;
+	void *ptr = nullptr;
+	~ScopedImplDescRelease() noexcept
+	{
+		if (loader && ptr)
+			MFXDispReleaseImplDescription(loader, ptr);
+	}
+};
+
 } // namespace
 
 std::string FormatPciBdf(uint32_t pciDomain, uint32_t pciBus, uint32_t pciDevice,
@@ -222,6 +244,8 @@ AdapterResolveResult ResolveAdapter(const std::vector<AdapterInfo> &physicalAdap
 	}
 
 	// Deduplicate input defensively by physical LUID (in case a caller passes raw entries).
+	// Never OR-merge codec capabilities across distinct implIdx entries; keep the single best
+	// implementation entry and its truthful codec capabilities.
 	std::vector<AdapterInfo> dedup;
 	dedup.reserve(physicalAdapters.size());
 	for (const auto &a : physicalAdapters) {
@@ -231,20 +255,8 @@ AdapterResolveResult ResolveAdapter(const std::vector<AdapterInfo> &physicalAdap
 				       [&](const AdapterInfo &x) { return x.luid == a.luid; });
 		if (it == dedup.end()) {
 			dedup.push_back(a);
-		} else {
-			it->supportsHevc = it->supportsHevc || a.supportsHevc;
-			it->supportsAvc = it->supportsAvc || a.supportsAvc;
-			it->supportsAv1 = it->supportsAv1 || a.supportsAv1;
-			if (a.apiMajor > it->apiMajor ||
-			    (a.apiMajor == it->apiMajor && a.apiMinor > it->apiMinor)) {
-				bool hevc = it->supportsHevc;
-				bool avc = it->supportsAvc;
-				bool av1 = it->supportsAv1;
-				*it = a;
-				it->supportsHevc = hevc;
-				it->supportsAvc = avc;
-				it->supportsAv1 = av1;
-			}
+		} else if (IsBetterImplementationForLuid(a, *it)) {
+			*it = a;
 		}
 	}
 
@@ -511,17 +523,13 @@ void VplRuntime::EnumerateLocked()
 			break;
 		if (st != MFX_ERR_NONE || !desc)
 			continue;
+		ScopedImplDescRelease descGuard{m_loader, desc};
 
 		mfxExtendedDeviceId *extDevId = nullptr;
 		mfxStatus extSt = MFXEnumImplementations(
 			m_loader, idx, MFX_IMPLCAPS_DEVICE_ID_EXTENDED,
 			reinterpret_cast<mfxHDL *>(&extDevId));
-
-		auto cleanup = [&]() {
-			if (extDevId)
-				MFXDispReleaseImplDescription(m_loader, extDevId);
-			MFXDispReleaseImplDescription(m_loader, desc);
-		};
+		ScopedImplDescRelease extGuard{m_loader, extDevId};
 
 		// Require hardware Intel VPL 2.x (internal video memory API) + valid LUID + valid PCI BDF.
 		if (extSt != MFX_ERR_NONE || !extDevId || desc->Impl != MFX_IMPL_TYPE_HARDWARE ||
@@ -530,14 +538,12 @@ void VplRuntime::EnumerateLocked()
 		    extDevId->DeviceID == 0 ||
 		    !IsValidPciBdf(extDevId->PCIDomain, extDevId->PCIBus, extDevId->PCIDevice,
 				   extDevId->PCIFunction)) {
-			cleanup();
 			continue;
 		}
 
 		const uint64_t luid = BytesToLuidU64(extDevId->DeviceLUID);
 		auto dxgiIt = dxgiMap.find(luid);
 		if (dxgiIt == dxgiMap.end()) {
-			cleanup();
 			continue;
 		}
 
@@ -580,29 +586,14 @@ void VplRuntime::EnumerateLocked()
 		info.supportsAvc = hasAvc;
 		info.supportsAv1 = hasAv1;
 
-		// Deduplicate strictly by physical LUID.
+		// Deduplicate strictly by physical LUID without fabricating capabilities across implIdx.
 		auto existing = std::find_if(m_adapters.begin(), m_adapters.end(),
 					     [&](const AdapterInfo &a) { return a.luid == luid; });
 		if (existing == m_adapters.end()) {
 			m_adapters.push_back(std::move(info));
-		} else {
-			existing->supportsHevc = existing->supportsHevc || info.supportsHevc;
-			existing->supportsAvc = existing->supportsAvc || info.supportsAvc;
-			existing->supportsAv1 = existing->supportsAv1 || info.supportsAv1;
-			if (info.apiMajor > existing->apiMajor ||
-			    (info.apiMajor == existing->apiMajor &&
-			     info.apiMinor > existing->apiMinor)) {
-				bool hevc = existing->supportsHevc;
-				bool avc = existing->supportsAvc;
-				bool av1 = existing->supportsAv1;
-				*existing = std::move(info);
-				existing->supportsHevc = hevc;
-				existing->supportsAvc = avc;
-				existing->supportsAv1 = av1;
-			}
+		} else if (IsBetterImplementationForLuid(info, *existing)) {
+			*existing = std::move(info);
 		}
-
-		cleanup();
 	}
 
 	// Deterministic order: sort by PCI Domain/Bus/Device/Function.
@@ -664,21 +655,37 @@ bool VplRuntime::CreateSession(uint32_t implIdx, mfxSession *outSession, std::st
 	return true;
 }
 
-void VplRuntime::NotifySessionClosed()
+void VplRuntime::NotifySessionClosed() noexcept
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
-	if (m_activeSessions > 0)
-		--m_activeSessions;
-	if (m_unloadRequested && m_activeSessions == 0)
-		UnloadLocked();
+	try {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (m_activeSessions > 0)
+			--m_activeSessions;
+		if (m_unloadRequested && m_activeSessions == 0)
+			UnloadLocked();
+	} catch (...) {
+	}
 }
 
-void VplRuntime::Shutdown()
+void VplRuntime::Shutdown() noexcept
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
-	m_unloadRequested = true;
-	if (m_activeSessions == 0)
-		UnloadLocked();
+	try {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_unloadRequested = true;
+		if (m_activeSessions == 0)
+			UnloadLocked();
+	} catch (...) {
+	}
+}
+
+int VplRuntime::ActiveSessionCount() noexcept
+{
+	try {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		return m_activeSessions;
+	} catch (...) {
+		return -1;
+	}
 }
 
 void VplRuntime::UnloadLocked()
@@ -690,5 +697,27 @@ void VplRuntime::UnloadLocked()
 	}
 	m_initialized = false;
 }
+
+// Returns true if candidate `a` should replace `current` for the same physical LUID
+// without fabricating/OR-merging codec capabilities across distinct implementation indices.
+bool IsBetterImplementationForLuid(const AdapterInfo &candidate,
+				   const AdapterInfo &current) noexcept
+{
+	if (candidate.supportsHevc != current.supportsHevc)
+		return candidate.supportsHevc;
+	if (candidate.apiMajor != current.apiMajor)
+		return candidate.apiMajor > current.apiMajor;
+	return candidate.apiMinor > current.apiMinor;
+}
+
+struct ScopedImplDescRelease {
+	mfxLoader loader = nullptr;
+	void *ptr = nullptr;
+	~ScopedImplDescRelease() noexcept
+	{
+		if (loader && ptr)
+			MFXDispReleaseImplDescription(loader, ptr);
+	}
+};
 
 } // namespace qsv_ma

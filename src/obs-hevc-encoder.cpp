@@ -9,6 +9,7 @@
 #include "vpl-runtime.hpp"
 
 #include <cstring>
+#include <exception>
 #include <memory>
 #include <optional>
 #include <string>
@@ -19,6 +20,15 @@ namespace {
 
 constexpr const char *kLogPrefix = "[obs-qsv-ma:hevc]";
 constexpr const char *kAdapterKey = "adapter_id";
+
+void LogCallbackException(const char *fnName, const std::exception *e) noexcept
+{
+	if (e && e->what())
+		blog(LOG_ERROR, "%s Unhandled C++ exception in %s: %s", kLogPrefix, fnName,
+		     e->what());
+	else
+		blog(LOG_ERROR, "%s Unknown C++ exception in %s", kLogPrefix, fnName);
+}
 
 struct RenderLuidQuery {
 	uint32_t targetIdx = 0;
@@ -32,7 +42,7 @@ bool RenderLuidCallback(void *param, uint32_t idx, uint64_t luid)
 	if (idx == q->targetIdx) {
 		q->found = true;
 		q->luid = luid;
-		return false; // stop enumeration
+		return false;
 	}
 	return true;
 }
@@ -179,182 +189,222 @@ struct ObsHevcContext {
 
 const char *HevcGetName(void * /*type_data*/)
 {
-	return obs_module_text("Encoder.HEVC.Name");
+	try {
+		return obs_module_text("Encoder.HEVC.Name");
+	} catch (...) {
+		return "QuickSync HEVC (Multi-Adapter)";
+	}
 }
 
 void HevcGetDefaults(obs_data_t *settings)
 {
-	// Generic defaults aligned with official OBS 33 obs-qsv11.c:163-183.
-	obs_data_set_default_string(settings, "target_usage", "TU4");
-	obs_data_set_default_int(settings, "bitrate", 5000);
-	obs_data_set_default_int(settings, "max_bitrate", 6000);
-	obs_data_set_default_string(settings, "profile", "main");
-	obs_data_set_default_string(settings, "rate_control", "CBR");
-	obs_data_set_default_int(settings, "cqp", 23);
-	obs_data_set_default_int(settings, "icq_quality", 23);
-	obs_data_set_default_int(settings, "keyint_sec", 0);
-	obs_data_set_default_string(settings, "latency", "normal");
-	obs_data_set_default_int(settings, "bframes", 3);
-	obs_data_set_default_bool(settings, "repeat_headers", false);
+	try {
+		obs_data_set_default_string(settings, "target_usage", "TU4");
+		obs_data_set_default_int(settings, "bitrate", 5000);
+		obs_data_set_default_int(settings, "max_bitrate", 6000);
+		obs_data_set_default_string(settings, "profile", "main");
+		obs_data_set_default_string(settings, "rate_control", "CBR");
+		obs_data_set_default_int(settings, "cqp", 23);
+		obs_data_set_default_int(settings, "icq_quality", 23);
+		obs_data_set_default_int(settings, "keyint_sec", 0);
+		obs_data_set_default_string(settings, "latency", "normal");
+		obs_data_set_default_int(settings, "bframes", 3);
+		obs_data_set_default_bool(settings, "repeat_headers", false);
+		obs_data_set_default_string(settings, "low_power", "auto");
 
-	// Extension: LowPower default Auto (prefer VDENC with bounded fallback).
-	obs_data_set_default_string(settings, "low_power", "auto");
-
-	// Initial preselection for new profiles without a saved user value.
-	const auto allAdapters = VplRuntime::Instance().GetAdapters();
-	std::string reason;
-	const auto preselected = SelectInitialDefaultAdapter(allAdapters, CodecKind::HEVC,
-							     GetObsRenderAdapterLuid(), &reason);
-	if (preselected.has_value()) {
-		obs_data_set_default_string(settings, kAdapterKey,
-					    preselected->persistentKey.c_str());
+		const auto allAdapters = VplRuntime::Instance().GetAdapters();
+		std::string reason;
+		const auto preselected = SelectInitialDefaultAdapter(
+			allAdapters, CodecKind::HEVC, GetObsRenderAdapterLuid(), &reason);
+		if (preselected.has_value()) {
+			obs_data_set_default_string(settings, kAdapterKey,
+						    preselected->persistentKey.c_str());
+		}
+	} catch (const std::exception &e) {
+		LogCallbackException("HevcGetDefaults", &e);
+	} catch (...) {
+		LogCallbackException("HevcGetDefaults", nullptr);
 	}
 }
 
 bool RateControlModified(obs_properties_t *props, obs_property_t * /*prop*/, obs_data_t *settings)
 {
-	const char *rc = obs_data_get_string(settings, "rate_control");
-	const bool isCbr = rc && _stricmp(rc, "CBR") == 0;
-	const bool isVbr = rc && _stricmp(rc, "VBR") == 0;
-	const bool isCqp = rc && _stricmp(rc, "CQP") == 0;
-	const bool isIcq = rc && _stricmp(rc, "ICQ") == 0;
+	try {
+		const char *rc = obs_data_get_string(settings, "rate_control");
+		const bool isCbr = rc && _stricmp(rc, "CBR") == 0;
+		const bool isVbr = rc && _stricmp(rc, "VBR") == 0;
+		const bool isCqp = rc && _stricmp(rc, "CQP") == 0;
+		const bool isIcq = rc && _stricmp(rc, "ICQ") == 0;
 
-	if (auto *p = obs_properties_get(props, "bitrate"))
-		obs_property_set_visible(p, isCbr || isVbr);
-	if (auto *p = obs_properties_get(props, "max_bitrate"))
-		obs_property_set_visible(p, isVbr);
-	if (auto *p = obs_properties_get(props, "cqp"))
-		obs_property_set_visible(p, isCqp);
-	if (auto *p = obs_properties_get(props, "icq_quality"))
-		obs_property_set_visible(p, isIcq);
+		if (auto *p = obs_properties_get(props, "bitrate"))
+			obs_property_set_visible(p, isCbr || isVbr);
+		if (auto *p = obs_properties_get(props, "max_bitrate"))
+			obs_property_set_visible(p, isVbr);
+		if (auto *p = obs_properties_get(props, "cqp"))
+			obs_property_set_visible(p, isCqp);
+		if (auto *p = obs_properties_get(props, "icq_quality"))
+			obs_property_set_visible(p, isIcq);
 
-	return true;
+		return true;
+	} catch (const std::exception &e) {
+		LogCallbackException("RateControlModified", &e);
+		return false;
+	} catch (...) {
+		LogCallbackException("RateControlModified", nullptr);
+		return false;
+	}
 }
 
 bool AdapterModified(obs_properties_t * /*props*/, obs_property_t *prop, obs_data_t *settings)
 {
-	if (!prop || !settings)
-		return false;
-
-	// Case 1: No saved user value yet -> materialize the concrete preselected hardware key
-	// into user settings so saving the profile persists the exact GPU (never volatile default).
-	if (!obs_data_has_user_value(settings, kAdapterKey)) {
-		const char *defKey = obs_data_get_string(settings, kAdapterKey);
-		std::string concreteKey = (defKey && *defKey) ? std::string(defKey) : std::string();
-		if (concreteKey.empty()) {
-			const auto allAdapters = VplRuntime::Instance().GetAdapters();
-			const auto preselected = SelectInitialDefaultAdapter(
-				allAdapters, CodecKind::HEVC, GetObsRenderAdapterLuid());
-			if (preselected.has_value())
-				concreteKey = preselected->persistentKey;
-		}
-		if (!concreteKey.empty()) {
-			obs_data_set_string(settings, kAdapterKey, concreteKey.c_str());
-		}
-		return false;
-	}
-
-	// Case 2: Saved user value exists -> NEVER overwrite it if unavailable!
-	// If it is not in the currently available dropdown list, add an explicit "[Unavailable]" entry.
-	const char *savedRaw = obs_data_get_string(settings, kAdapterKey);
-	if (!savedRaw || !*savedRaw)
-		return false;
-
-	const size_t count = obs_property_list_item_count(prop);
-	for (size_t i = 0; i < count; ++i) {
-		const char *val = obs_property_list_item_string(prop, i);
-		if (val && std::strcmp(val, savedRaw) == 0)
+	try {
+		if (!prop || !settings)
 			return false;
-	}
 
-	const std::string unavailLabel =
-		FormatLocalizedMessage("Property.Adapter.Unavailable", savedRaw);
-	obs_property_list_insert_string(prop, 0, unavailLabel.c_str(), savedRaw);
-	return true;
+		if (!obs_data_has_user_value(settings, kAdapterKey)) {
+			const char *defKey = obs_data_get_string(settings, kAdapterKey);
+			std::string concreteKey =
+				(defKey && *defKey) ? std::string(defKey) : std::string();
+			if (concreteKey.empty()) {
+				const auto allAdapters = VplRuntime::Instance().GetAdapters();
+				const auto preselected = SelectInitialDefaultAdapter(
+					allAdapters, CodecKind::HEVC, GetObsRenderAdapterLuid());
+				if (preselected.has_value())
+					concreteKey = preselected->persistentKey;
+			}
+			if (!concreteKey.empty()) {
+				obs_data_set_string(settings, kAdapterKey, concreteKey.c_str());
+			}
+			return false;
+		}
+
+		const char *savedRaw = obs_data_get_string(settings, kAdapterKey);
+		if (!savedRaw || !*savedRaw)
+			return false;
+
+		const size_t count = obs_property_list_item_count(prop);
+		for (size_t i = 0; i < count; ++i) {
+			const char *val = obs_property_list_item_string(prop, i);
+			if (val && std::strcmp(val, savedRaw) == 0)
+				return false;
+		}
+
+		const std::string unavailLabel =
+			FormatLocalizedMessage("Property.Adapter.Unavailable", savedRaw);
+		obs_property_list_insert_string(prop, 0, unavailLabel.c_str(), savedRaw);
+		return true;
+	} catch (const std::exception &e) {
+		LogCallbackException("AdapterModified", &e);
+		return false;
+	} catch (...) {
+		LogCallbackException("AdapterModified", nullptr);
+		return false;
+	}
 }
 
 obs_properties_t *HevcGetProperties(void * /*data*/)
 {
 	obs_properties_t *props = obs_properties_create();
+	try {
+		obs_property_t *adapterList = obs_properties_add_list(
+			props, kAdapterKey, obs_module_text("Property.Adapter"),
+			OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+		obs_property_set_long_description(adapterList,
+						  obs_module_text("Property.Adapter.Desc"));
 
-	obs_property_t *adapterList = obs_properties_add_list(
-		props, kAdapterKey, obs_module_text("Property.Adapter"), OBS_COMBO_TYPE_LIST,
-		OBS_COMBO_FORMAT_STRING);
-	obs_property_set_long_description(adapterList, obs_module_text("Property.Adapter.Desc"));
+		const auto hevcAdapters =
+			VplRuntime::Instance().GetAdaptersForCodec(CodecKind::HEVC);
+		for (const auto &a : hevcAdapters) {
+			obs_property_list_add_string(adapterList, a.displayLabel.c_str(),
+						     a.persistentKey.c_str());
+		}
+		obs_property_set_modified_callback(adapterList, AdapterModified);
 
-	const auto hevcAdapters = VplRuntime::Instance().GetAdaptersForCodec(CodecKind::HEVC);
-	for (const auto &a : hevcAdapters) {
-		obs_property_list_add_string(adapterList, a.displayLabel.c_str(),
-					     a.persistentKey.c_str());
+		obs_property_t *tuList = obs_properties_add_list(
+			props, "target_usage", obs_module_text("Property.TargetUsage"),
+			OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+		obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU1"),
+					     "TU1");
+		obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU2"),
+					     "TU2");
+		obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU3"),
+					     "TU3");
+		obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU4"),
+					     "TU4");
+		obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU5"),
+					     "TU5");
+		obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU6"),
+					     "TU6");
+		obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU7"),
+					     "TU7");
+
+		obs_property_t *profileList = obs_properties_add_list(
+			props, "profile", obs_module_text("Property.Profile"), OBS_COMBO_TYPE_LIST,
+			OBS_COMBO_FORMAT_STRING);
+		obs_property_list_add_string(profileList, "main", "main");
+
+		obs_property_t *rcList = obs_properties_add_list(
+			props, "rate_control", obs_module_text("Property.RateControl"),
+			OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+		obs_property_list_add_string(rcList, "CBR", "CBR");
+		obs_property_list_add_string(rcList, "VBR", "VBR");
+		obs_property_list_add_string(rcList, "CQP", "CQP");
+		obs_property_list_add_string(rcList, "ICQ", "ICQ");
+		obs_property_set_modified_callback(rcList, RateControlModified);
+
+		obs_property_t *pBitrate = obs_properties_add_int(
+			props, "bitrate", obs_module_text("Property.Bitrate"), 50, 200000, 50);
+		obs_property_int_set_suffix(pBitrate, " Kbps");
+
+		obs_property_t *pMaxBitrate = obs_properties_add_int(
+			props, "max_bitrate", obs_module_text("Property.MaxBitrate"), 50, 200000,
+			50);
+		obs_property_int_set_suffix(pMaxBitrate, " Kbps");
+
+		obs_properties_add_int(props, "cqp", obs_module_text("Property.CQP"), 1, 51, 1);
+		obs_properties_add_int(props, "icq_quality",
+				       obs_module_text("Property.ICQQuality"), 1, 51, 1);
+
+		obs_property_t *pKeyint = obs_properties_add_int(
+			props, "keyint_sec", obs_module_text("Property.KeyintSec"), 0, 20, 1);
+		obs_property_int_set_suffix(pKeyint, " s");
+
+		obs_property_t *latList = obs_properties_add_list(
+			props, "latency", obs_module_text("Property.Latency"), OBS_COMBO_TYPE_LIST,
+			OBS_COMBO_FORMAT_STRING);
+		obs_property_list_add_string(latList, obs_module_text("Property.Latency.UltraLow"),
+					     "ultra-low");
+		obs_property_list_add_string(latList, obs_module_text("Property.Latency.Low"),
+					     "low");
+		obs_property_list_add_string(latList, obs_module_text("Property.Latency.Normal"),
+					     "normal");
+
+		obs_properties_add_int(props, "bframes", obs_module_text("Property.BFrames"), 0, 3,
+				       1);
+
+		obs_property_t *lpList = obs_properties_add_list(
+			props, "low_power", obs_module_text("Property.LowPower"),
+			OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+		obs_property_set_long_description(lpList,
+						  obs_module_text("Property.LowPower.Desc"));
+		obs_property_list_add_string(lpList, obs_module_text("Property.LowPower.Auto"),
+					     "auto");
+		obs_property_list_add_string(lpList, obs_module_text("Property.LowPower.On"), "on");
+		obs_property_list_add_string(lpList, obs_module_text("Property.LowPower.Off"),
+					     "off");
+	} catch (const std::exception &e) {
+		LogCallbackException("HevcGetProperties", &e);
+	} catch (...) {
+		LogCallbackException("HevcGetProperties", nullptr);
 	}
-	obs_property_set_modified_callback(adapterList, AdapterModified);
-
-	obs_property_t *tuList = obs_properties_add_list(
-		props, "target_usage", obs_module_text("Property.TargetUsage"),
-		OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU1"), "TU1");
-	obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU2"), "TU2");
-	obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU3"), "TU3");
-	obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU4"), "TU4");
-	obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU5"), "TU5");
-	obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU6"), "TU6");
-	obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU7"), "TU7");
-
-	obs_property_t *profileList = obs_properties_add_list(
-		props, "profile", obs_module_text("Property.Profile"), OBS_COMBO_TYPE_LIST,
-		OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(profileList, "main", "main");
-
-	obs_property_t *rcList = obs_properties_add_list(
-		props, "rate_control", obs_module_text("Property.RateControl"),
-		OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(rcList, "CBR", "CBR");
-	obs_property_list_add_string(rcList, "VBR", "VBR");
-	obs_property_list_add_string(rcList, "CQP", "CQP");
-	obs_property_list_add_string(rcList, "ICQ", "ICQ");
-	obs_property_set_modified_callback(rcList, RateControlModified);
-
-	obs_property_t *pBitrate = obs_properties_add_int(
-		props, "bitrate", obs_module_text("Property.Bitrate"), 50, 200000, 50);
-	obs_property_int_set_suffix(pBitrate, " Kbps");
-
-	obs_property_t *pMaxBitrate = obs_properties_add_int(
-		props, "max_bitrate", obs_module_text("Property.MaxBitrate"), 50, 200000, 50);
-	obs_property_int_set_suffix(pMaxBitrate, " Kbps");
-
-	obs_properties_add_int(props, "cqp", obs_module_text("Property.CQP"), 1, 51, 1);
-	obs_properties_add_int(props, "icq_quality", obs_module_text("Property.ICQQuality"), 1, 51,
-			       1);
-
-	obs_property_t *pKeyint = obs_properties_add_int(
-		props, "keyint_sec", obs_module_text("Property.KeyintSec"), 0, 20, 1);
-	obs_property_int_set_suffix(pKeyint, " s");
-
-	obs_property_t *latList = obs_properties_add_list(
-		props, "latency", obs_module_text("Property.Latency"), OBS_COMBO_TYPE_LIST,
-		OBS_COMBO_FORMAT_STRING);
-	obs_property_list_add_string(latList, obs_module_text("Property.Latency.UltraLow"),
-				     "ultra-low");
-	obs_property_list_add_string(latList, obs_module_text("Property.Latency.Low"), "low");
-	obs_property_list_add_string(latList, obs_module_text("Property.Latency.Normal"), "normal");
-
-	obs_properties_add_int(props, "bframes", obs_module_text("Property.BFrames"), 0, 3, 1);
-
-	obs_property_t *lpList = obs_properties_add_list(
-		props, "low_power", obs_module_text("Property.LowPower"), OBS_COMBO_TYPE_LIST,
-		OBS_COMBO_FORMAT_STRING);
-	obs_property_set_long_description(lpList, obs_module_text("Property.LowPower.Desc"));
-	obs_property_list_add_string(lpList, obs_module_text("Property.LowPower.Auto"), "auto");
-	obs_property_list_add_string(lpList, obs_module_text("Property.LowPower.On"), "on");
-	obs_property_list_add_string(lpList, obs_module_text("Property.LowPower.Off"), "off");
-
 	return props;
 }
 
 void HevcGetVideoInfo(void *data, struct video_scale_info *info)
 {
+	if (!info)
+		return;
 	auto *ctx = static_cast<ObsHevcContext *>(data);
-	// Explicitly request NV12 so libobs converts 8-bit SDR formats (I420, BGRA, etc.) cleanly.
 	info->format = VIDEO_FORMAT_NV12;
 	if (ctx && ctx->obsEncoder) {
 		info->width = obs_encoder_get_width(ctx->obsEncoder);
@@ -364,156 +414,176 @@ void HevcGetVideoInfo(void *data, struct video_scale_info *info)
 
 void *HevcCreate(obs_data_t *settings, obs_encoder_t *encoder)
 {
-	video_t *video = obs_encoder_video(encoder);
-	const struct video_output_info *voi = video ? video_output_get_info(video) : nullptr;
-	if (!voi) {
-		const char *msg = "OBS video output is not initialized";
-		blog(LOG_ERROR, "%s %s", kLogPrefix, msg);
-		obs_encoder_set_last_error(encoder, msg);
-		return nullptr;
-	}
-
-	// Enforce P1 input boundary: reject 10-bit/16-bit formats and HDR color spaces clearly.
-	if (IsUnsupportedHighBitDepthFormat(voi->format) ||
-	    IsUnsupportedHdrColorspace(voi->colorspace)) {
-		const char *msg = obs_module_text("Error.UnsupportedFormat");
-		blog(LOG_ERROR,
-		     "%s Unsupported P1 video format (%d) or colorspace (%d): %s", kLogPrefix,
-		     static_cast<int>(voi->format), static_cast<int>(voi->colorspace), msg);
-		obs_encoder_set_last_error(encoder, msg);
-		return nullptr;
-	}
-
-	// Resolve target physical Intel GPU (strict 3-tier resolution when saved; preselect when unset).
-	std::string rtErr;
-	const auto allAdapters = VplRuntime::Instance().GetAdapters(&rtErr);
-	if (allAdapters.empty()) {
-		const std::string msg = rtErr.empty()
-						? std::string(obs_module_text("Error.NoAdapterAvailable"))
-						: rtErr;
-		blog(LOG_ERROR, "%s %s", kLogPrefix, msg.c_str());
-		obs_encoder_set_last_error(encoder, msg.c_str());
-		return nullptr;
-	}
-
-	AdapterInfo selectedAdapter{};
-	if (obs_data_has_user_value(settings, kAdapterKey)) {
-		const char *savedKeyRaw = obs_data_get_string(settings, kAdapterKey);
-		const std::string savedKey = savedKeyRaw ? savedKeyRaw : "";
-		const auto resolved = ResolveAdapter(allAdapters, savedKey, CodecKind::HEVC);
-		if (!resolved.ok) {
-			const std::string uiErr =
-				FormatLocalizedMessage("Error.AdapterResolveFailed", resolved.error);
-			blog(LOG_ERROR, "%s %s", kLogPrefix, resolved.error.c_str());
-			obs_encoder_set_last_error(encoder, uiErr.c_str());
-			return nullptr;
-		}
-		if (!resolved.warning.empty()) {
-			blog(LOG_WARNING, "%s %s", kLogPrefix, resolved.warning.c_str());
-		}
-		selectedAdapter = resolved.selected;
-	} else {
-		std::string reason;
-		const auto preselected = SelectInitialDefaultAdapter(
-			allAdapters, CodecKind::HEVC, GetObsRenderAdapterLuid(), &reason);
-		if (!preselected.has_value()) {
-			const char *msg = obs_module_text("Error.NoAdapterAvailable");
-			blog(LOG_ERROR, "%s %s (%s)", kLogPrefix, msg, reason.c_str());
+	try {
+		video_t *video = obs_encoder_video(encoder);
+		const struct video_output_info *voi = video ? video_output_get_info(video) : nullptr;
+		if (!voi) {
+			const char *msg = "OBS video output is not initialized";
+			blog(LOG_ERROR, "%s %s", kLogPrefix, msg);
 			obs_encoder_set_last_error(encoder, msg);
 			return nullptr;
 		}
-		selectedAdapter = *preselected;
-		// Persist concrete key into settings so saved profiles lock to this physical GPU.
-		obs_data_set_string(settings, kAdapterKey, selectedAdapter.persistentKey.c_str());
-		blog(LOG_INFO, "%s %s (key=%s)", kLogPrefix, reason.c_str(),
-		     selectedAdapter.persistentKey.c_str());
-	}
 
-	// Build encoder config from OBS settings + actual encoder dimensions & effective frame rate.
-	EncoderConfig cfg{};
-	cfg.width = obs_encoder_get_width(encoder);
-	cfg.height = obs_encoder_get_height(encoder);
-	// obs_encoder_video(encoder) already reflects frame_rate_divisor via fps_override->info.fps_den.
-	cfg.fpsNum = voi->fps_num;
-	cfg.fpsDen = voi->fps_den;
-
-	const char *rcStr = obs_data_get_string(settings, "rate_control");
-	if (obs_data_get_bool(settings, "cbr")) {
-		blog(LOG_WARNING, "%s Deprecated 'cbr' override detected; using CBR", kLogPrefix);
-		rcStr = "CBR";
-	}
-	cfg.rateControl = ParseRateControl(rcStr);
-	cfg.targetBitrateKbps = static_cast<uint32_t>(obs_data_get_int(settings, "bitrate"));
-	cfg.maxBitrateKbps = static_cast<uint32_t>(obs_data_get_int(settings, "max_bitrate"));
-	cfg.cqp = static_cast<uint16_t>(obs_data_get_int(settings, "cqp"));
-	cfg.icqQuality = static_cast<uint16_t>(obs_data_get_int(settings, "icq_quality"));
-	cfg.targetUsage = ParseTargetUsage(obs_data_get_string(settings, "target_usage"));
-	cfg.profile = MFX_PROFILE_HEVC_MAIN;
-	cfg.keyintSec = static_cast<uint32_t>(obs_data_get_int(settings, "keyint_sec"));
-	cfg.bframes = static_cast<uint16_t>(obs_data_get_int(settings, "bframes"));
-	cfg.latency = ParseLatency(obs_data_get_string(settings, "latency"));
-	cfg.lowPower = ParseLowPower(obs_data_get_string(settings, "low_power"));
-	// Create-time repeat_headers contract: outputs write repeat_headers via obs_encoder_update
-	// before obs_output_initialize_encoders(); runtime toggling without Reset is not supported in P1.
-	cfg.repeatHeaders = obs_data_get_bool(settings, "repeat_headers");
-	cfg.color = MapObsColorVui(voi);
-
-	const std::string encName = obs_encoder_get_name(encoder) ? obs_encoder_get_name(encoder)
-								  : "obs_qsv_ma_hevc";
-	auto logger = [encName](LogLevel level, const std::string &msg) {
-		int obsLevel = LOG_INFO;
-		switch (level) {
-		case LogLevel::Debug:
-			obsLevel = LOG_DEBUG;
-			break;
-		case LogLevel::Info:
-			obsLevel = LOG_INFO;
-			break;
-		case LogLevel::Warning:
-			obsLevel = LOG_WARNING;
-			break;
-		case LogLevel::Error:
-			obsLevel = LOG_ERROR;
-			break;
+		if (IsUnsupportedHighBitDepthFormat(voi->format) ||
+		    IsUnsupportedHdrColorspace(voi->colorspace)) {
+			const char *msg = obs_module_text("Error.UnsupportedFormat");
+			blog(LOG_ERROR,
+			     "%s Unsupported P1 video format (%d) or colorspace (%d): %s",
+			     kLogPrefix, static_cast<int>(voi->format),
+			     static_cast<int>(voi->colorspace), msg);
+			obs_encoder_set_last_error(encoder, msg);
+			return nullptr;
 		}
-		blog(obsLevel, "%s ['%s'] %s", kLogPrefix, encName.c_str(), msg.c_str());
-	};
 
-	auto ctx = std::make_unique<ObsHevcContext>();
-	ctx->obsEncoder = encoder;
-	ctx->backend = std::make_unique<VplEncoder>(logger);
+		std::string rtErr;
+		const auto allAdapters = VplRuntime::Instance().GetAdapters(&rtErr);
+		if (allAdapters.empty()) {
+			const std::string msg =
+				rtErr.empty()
+					? std::string(obs_module_text("Error.NoAdapterAvailable"))
+					: rtErr;
+			blog(LOG_ERROR, "%s %s", kLogPrefix, msg.c_str());
+			obs_encoder_set_last_error(encoder, msg.c_str());
+			return nullptr;
+		}
 
-	std::string initErr;
-	if (!ctx->backend->Init(selectedAdapter, cfg, &initErr)) {
-		const std::string uiErr = FormatLocalizedMessage("Error.InitFailed", initErr);
-		blog(LOG_ERROR, "%s ['%s'] Init failed: %s", kLogPrefix, encName.c_str(),
-		     initErr.c_str());
-		obs_encoder_set_last_error(encoder, uiErr.c_str());
+		AdapterInfo selectedAdapter{};
+		if (obs_data_has_user_value(settings, kAdapterKey)) {
+			const char *savedKeyRaw = obs_data_get_string(settings, kAdapterKey);
+			const std::string savedKey = savedKeyRaw ? savedKeyRaw : "";
+			const auto resolved = ResolveAdapter(allAdapters, savedKey, CodecKind::HEVC);
+			if (!resolved.ok) {
+				const std::string uiErr = FormatLocalizedMessage(
+					"Error.AdapterResolveFailed", resolved.error);
+				blog(LOG_ERROR, "%s %s", kLogPrefix, resolved.error.c_str());
+				obs_encoder_set_last_error(encoder, uiErr.c_str());
+				return nullptr;
+			}
+			if (!resolved.warning.empty()) {
+				blog(LOG_WARNING, "%s %s", kLogPrefix, resolved.warning.c_str());
+			}
+			selectedAdapter = resolved.selected;
+		} else {
+			std::string reason;
+			const auto preselected = SelectInitialDefaultAdapter(
+				allAdapters, CodecKind::HEVC, GetObsRenderAdapterLuid(), &reason);
+			if (!preselected.has_value()) {
+				const char *msg = obs_module_text("Error.NoAdapterAvailable");
+				blog(LOG_ERROR, "%s %s (%s)", kLogPrefix, msg, reason.c_str());
+				obs_encoder_set_last_error(encoder, msg);
+				return nullptr;
+			}
+			selectedAdapter = *preselected;
+			obs_data_set_string(settings, kAdapterKey,
+					    selectedAdapter.persistentKey.c_str());
+			blog(LOG_INFO, "%s %s (key=%s)", kLogPrefix, reason.c_str(),
+			     selectedAdapter.persistentKey.c_str());
+		}
+
+		EncoderConfig cfg{};
+		cfg.width = obs_encoder_get_width(encoder);
+		cfg.height = obs_encoder_get_height(encoder);
+		cfg.fpsNum = voi->fps_num;
+		cfg.fpsDen = voi->fps_den;
+
+		const char *rcStr = obs_data_get_string(settings, "rate_control");
+		if (obs_data_get_bool(settings, "cbr")) {
+			blog(LOG_WARNING, "%s Deprecated 'cbr' override detected; using CBR",
+			     kLogPrefix);
+			rcStr = "CBR";
+		}
+		cfg.rateControl = ParseRateControl(rcStr);
+		cfg.targetBitrateKbps = static_cast<uint32_t>(obs_data_get_int(settings, "bitrate"));
+		cfg.maxBitrateKbps =
+			static_cast<uint32_t>(obs_data_get_int(settings, "max_bitrate"));
+		cfg.cqp = static_cast<uint16_t>(obs_data_get_int(settings, "cqp"));
+		cfg.icqQuality = static_cast<uint16_t>(obs_data_get_int(settings, "icq_quality"));
+		cfg.targetUsage = ParseTargetUsage(obs_data_get_string(settings, "target_usage"));
+		cfg.profile = MFX_PROFILE_HEVC_MAIN;
+		cfg.keyintSec = static_cast<uint32_t>(obs_data_get_int(settings, "keyint_sec"));
+		cfg.bframes = static_cast<uint16_t>(obs_data_get_int(settings, "bframes"));
+		cfg.latency = ParseLatency(obs_data_get_string(settings, "latency"));
+		cfg.lowPower = ParseLowPower(obs_data_get_string(settings, "low_power"));
+		cfg.repeatHeaders = obs_data_get_bool(settings, "repeat_headers");
+		cfg.color = MapObsColorVui(voi);
+
+		const std::string encName = obs_encoder_get_name(encoder)
+						    ? obs_encoder_get_name(encoder)
+						    : "obs_qsv_ma_hevc";
+		auto logger = [encName](LogLevel level, const std::string &msg) {
+			int obsLevel = LOG_INFO;
+			switch (level) {
+			case LogLevel::Debug:
+				obsLevel = LOG_DEBUG;
+				break;
+			case LogLevel::Info:
+				obsLevel = LOG_INFO;
+				break;
+			case LogLevel::Warning:
+				obsLevel = LOG_WARNING;
+				break;
+			case LogLevel::Error:
+				obsLevel = LOG_ERROR;
+				break;
+			}
+			blog(obsLevel, "%s ['%s'] %s", kLogPrefix, encName.c_str(), msg.c_str());
+		};
+
+		auto ctx = std::make_unique<ObsHevcContext>();
+		ctx->obsEncoder = encoder;
+		ctx->backend = std::make_unique<VplEncoder>(logger);
+
+		std::string initErr;
+		if (!ctx->backend->Init(selectedAdapter, cfg, &initErr)) {
+			const std::string uiErr =
+				FormatLocalizedMessage("Error.InitFailed", initErr);
+			blog(LOG_ERROR, "%s ['%s'] Init failed: %s", kLogPrefix, encName.c_str(),
+			     initErr.c_str());
+			obs_encoder_set_last_error(encoder, uiErr.c_str());
+			return nullptr;
+		}
+
+		ctx->perfToken = os_request_high_performance("obs-qsv-multiadapter HEVC encoding");
+		blog(LOG_INFO, "%s ['%s'] Ready on '%s' (repeat_headers=%s, divisor=%u)",
+		     kLogPrefix, encName.c_str(), selectedAdapter.displayLabel.c_str(),
+		     cfg.repeatHeaders ? "true" : "false",
+		     obs_encoder_get_frame_rate_divisor(encoder));
+		return ctx.release();
+	} catch (const std::exception &e) {
+		LogCallbackException("HevcCreate", &e);
+		if (encoder)
+			obs_encoder_set_last_error(encoder, e.what());
+		return nullptr;
+	} catch (...) {
+		LogCallbackException("HevcCreate", nullptr);
+		if (encoder)
+			obs_encoder_set_last_error(
+				encoder, "Unexpected internal error creating HEVC encoder");
 		return nullptr;
 	}
-
-	ctx->perfToken = os_request_high_performance("obs-qsv-multiadapter HEVC encoding");
-	blog(LOG_INFO, "%s ['%s'] Ready on '%s' (repeat_headers=%s, divisor=%u)", kLogPrefix,
-	     encName.c_str(), selectedAdapter.displayLabel.c_str(),
-	     cfg.repeatHeaders ? "true" : "false", obs_encoder_get_frame_rate_divisor(encoder));
-	return ctx.release();
 }
 
 void HevcDestroy(void *data)
 {
-	auto *ctx = static_cast<ObsHevcContext *>(data);
-	if (!ctx)
-		return;
+	try {
+		auto *ctx = static_cast<ObsHevcContext *>(data);
+		if (!ctx)
+			return;
 
-	if (ctx->perfToken) {
-		os_end_high_performance(ctx->perfToken);
-		ctx->perfToken = nullptr;
+		if (ctx->perfToken) {
+			os_end_high_performance(ctx->perfToken);
+			ctx->perfToken = nullptr;
+		}
+		if (ctx->backend) {
+			ctx->backend->Close();
+			ctx->backend.reset();
+		}
+		delete ctx;
+	} catch (const std::exception &e) {
+		LogCallbackException("HevcDestroy", &e);
+	} catch (...) {
+		LogCallbackException("HevcDestroy", nullptr);
 	}
-	if (ctx->backend) {
-		ctx->backend->Close();
-		ctx->backend.reset();
-	}
-	delete ctx;
 }
 
 bool HevcEncode(void *data, struct encoder_frame *frame, struct encoder_packet *packet,
@@ -523,59 +593,84 @@ bool HevcEncode(void *data, struct encoder_frame *frame, struct encoder_packet *
 	if (!ctx || !ctx->backend || !frame || !packet || !received_packet)
 		return false;
 
-	RawNv12Frame raw{};
-	raw.yPlane = frame->data[0];
-	raw.yLinesize = frame->linesize[0];
-	raw.uvPlane = frame->data[1];
-	raw.uvLinesize = frame->linesize[1];
-	raw.obsPts = frame->pts;
+	try {
+		RawNv12Frame raw{};
+		raw.yPlane = frame->data[0];
+		raw.yLinesize = frame->linesize[0];
+		raw.uvPlane = frame->data[1];
+		raw.uvLinesize = frame->linesize[1];
+		raw.obsPts = frame->pts;
 
-	EncodedPacket *outPkt = nullptr;
-	bool gotPkt = false;
-	std::string encErr;
-	if (!ctx->backend->EncodeFrame(raw, &outPkt, &gotPkt, &encErr)) {
-		const std::string uiErr = FormatLocalizedMessage("Error.EncodeFailed", encErr);
-		obs_encoder_set_last_error(ctx->obsEncoder, uiErr.c_str());
+		EncodedPacket *outPkt = nullptr;
+		bool gotPkt = false;
+		std::string encErr;
+		if (!ctx->backend->EncodeFrame(raw, &outPkt, &gotPkt, &encErr)) {
+			const std::string uiErr =
+				FormatLocalizedMessage("Error.EncodeFailed", encErr);
+			obs_encoder_set_last_error(ctx->obsEncoder, uiErr.c_str());
+			*received_packet = false;
+			return false;
+		}
+
+		if (!gotPkt || !outPkt || outPkt->data.empty()) {
+			*received_packet = false;
+			return true;
+		}
+
+		packet->data = outPkt->data.data();
+		packet->size = outPkt->data.size();
+		packet->type = OBS_ENCODER_VIDEO;
+		packet->pts = outPkt->pts;
+		packet->dts = outPkt->dts;
+		packet->keyframe = outPkt->keyframe;
+
+		if (outPkt->frameType & MFX_FRAMETYPE_I)
+			packet->priority = OBS_NAL_PRIORITY_HIGHEST;
+		else if ((outPkt->frameType & MFX_FRAMETYPE_P) ||
+			 (outPkt->frameType & MFX_FRAMETYPE_REF))
+			packet->priority = OBS_NAL_PRIORITY_HIGH;
+		else
+			packet->priority = OBS_NAL_PRIORITY_DISPOSABLE;
+
+		*received_packet = true;
+		return true;
+	} catch (const std::exception &e) {
+		LogCallbackException("HevcEncode", &e);
 		*received_packet = false;
+		if (ctx->obsEncoder)
+			obs_encoder_set_last_error(ctx->obsEncoder, e.what());
+		return false;
+	} catch (...) {
+		LogCallbackException("HevcEncode", nullptr);
+		*received_packet = false;
+		if (ctx->obsEncoder)
+			obs_encoder_set_last_error(
+				ctx->obsEncoder, "Unexpected internal error during HEVC encoding");
 		return false;
 	}
-
-	if (!gotPkt || !outPkt || outPkt->data.empty()) {
-		*received_packet = false;
-		return true;
-	}
-
-	packet->data = outPkt->data.data();
-	packet->size = outPkt->data.size();
-	packet->type = OBS_ENCODER_VIDEO;
-	packet->pts = outPkt->pts;
-	packet->dts = outPkt->dts;
-	packet->keyframe = outPkt->keyframe;
-
-	if (outPkt->frameType & MFX_FRAMETYPE_I)
-		packet->priority = OBS_NAL_PRIORITY_HIGHEST;
-	else if ((outPkt->frameType & MFX_FRAMETYPE_P) || (outPkt->frameType & MFX_FRAMETYPE_REF))
-		packet->priority = OBS_NAL_PRIORITY_HIGH;
-	else
-		packet->priority = OBS_NAL_PRIORITY_DISPOSABLE;
-
-	*received_packet = true;
-	return true;
 }
 
 bool HevcGetExtraData(void *data, uint8_t **extra_data, size_t *size)
 {
-	auto *ctx = static_cast<ObsHevcContext *>(data);
-	if (!ctx || !ctx->backend || !extra_data || !size)
-		return false;
+	try {
+		auto *ctx = static_cast<ObsHevcContext *>(data);
+		if (!ctx || !ctx->backend || !extra_data || !size)
+			return false;
 
-	const auto &ed = ctx->backend->ExtraData();
-	if (ed.empty())
-		return false;
+		const auto &ed = ctx->backend->ExtraData();
+		if (ed.empty())
+			return false;
 
-	*extra_data = const_cast<uint8_t *>(ed.data());
-	*size = ed.size();
-	return true;
+		*extra_data = const_cast<uint8_t *>(ed.data());
+		*size = ed.size();
+		return true;
+	} catch (const std::exception &e) {
+		LogCallbackException("HevcGetExtraData", &e);
+		return false;
+	} catch (...) {
+		LogCallbackException("HevcGetExtraData", nullptr);
+		return false;
+	}
 }
 
 } // namespace
@@ -594,7 +689,6 @@ void RegisterHevcEncoder()
 	info.get_properties = HevcGetProperties;
 	info.get_extra_data = HevcGetExtraData;
 	info.get_video_info = HevcGetVideoInfo;
-	// Intentionally 0: NO OBS_ENCODER_CAP_PASS_TEXTURE, NO OBS_ENCODER_CAP_DYN_BITRATE.
 	info.caps = 0;
 
 	obs_register_encoder(&info);

@@ -130,11 +130,14 @@ public:
 	bool CreateSession(uint32_t implIdx, mfxSession *outSession, std::string *errOut = nullptr);
 
 	// Must be called when a session created via CreateSession() has been closed via MFXClose().
-	void NotifySessionClosed();
+	void NotifySessionClosed() noexcept;
 
 	// Called from obs_module_unload(). Unloads mfxLoader immediately if no sessions remain,
 	// or defers MFXUnload until the last active session closes.
-	void Shutdown();
+	void Shutdown() noexcept;
+
+	// Diagnostics: current number of active sessions tracked by VplRuntime.
+	int ActiveSessionCount() noexcept;
 
 	VplRuntime(const VplRuntime &) = delete;
 	VplRuntime &operator=(const VplRuntime &) = delete;

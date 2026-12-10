@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <sstream>
@@ -82,7 +83,6 @@ struct AnnexBNal {
 	uint8_t nalType = 0xFF;
 };
 
-// Finds next Annex-B start code (3-byte 00 00 01 or 4-byte 00 00 00 01) at or after `from`.
 bool FindStartCode(const uint8_t *data, size_t size, size_t from, size_t &scStart,
 		   size_t &scPayload) noexcept
 {
@@ -125,20 +125,114 @@ std::vector<AnnexBNal> ParseHevcAnnexBNals(const uint8_t *data, size_t size)
 	return nals;
 }
 
-struct ScopedSurfaceRelease {
+// Non-throwing RAII guard for VPL internal encode surface.
+// Explicitly checks non-null FrameInterface/Unmap/Release pointers and logs cleanup failures
+// without risking double-unmap or double-release.
+struct ScopedSurfaceGuard {
 	mfxFrameSurface1 *surf = nullptr;
 	bool mapped = false;
-	~ScopedSurfaceRelease()
+	std::function<void(LogLevel, const char *)> logFn;
+
+	mfxStatus UnmapNow() noexcept
 	{
-		if (surf && surf->FrameInterface) {
-			if (mapped)
-				surf->FrameInterface->Unmap(surf);
-			surf->FrameInterface->Release(surf);
+		if (!mapped)
+			return MFX_ERR_NONE;
+		mapped = false; // Never attempt a second Unmap on the same mapping.
+		if (!surf || !surf->FrameInterface || !surf->FrameInterface->Unmap) {
+			if (logFn)
+				logFn(LogLevel::Error,
+				      "Surface FrameInterface->Unmap is null during unmap");
+			return MFX_ERR_NULL_PTR;
 		}
+		const mfxStatus st = surf->FrameInterface->Unmap(surf);
+		if (st != MFX_ERR_NONE && logFn) {
+			char buf[128]{};
+			std::snprintf(buf, sizeof(buf),
+				      "FrameInterface->Unmap failed: %s (%d)",
+				      MfxStatusToString(st), static_cast<int>(st));
+			logFn(LogLevel::Error, buf);
+		}
+		return st;
+	}
+
+	mfxStatus ReleaseNow() noexcept
+	{
+		if (!surf)
+			return MFX_ERR_NONE;
+		if (mapped)
+			(void)UnmapNow();
+		mfxFrameSurface1 *s = surf;
+		surf = nullptr; // Clear before calling Release so destructor never double-releases.
+		if (!s->FrameInterface || !s->FrameInterface->Release) {
+			if (logFn)
+				logFn(LogLevel::Error,
+				      "Surface FrameInterface->Release is null; cannot release surface");
+			return MFX_ERR_NULL_PTR;
+		}
+		const mfxStatus st = s->FrameInterface->Release(s);
+		if (st != MFX_ERR_NONE && logFn) {
+			char buf[128]{};
+			std::snprintf(buf, sizeof(buf),
+				      "FrameInterface->Release failed: %s (%d)",
+				      MfxStatusToString(st), static_cast<int>(st));
+			logFn(LogLevel::Error, buf);
+		}
+		return st;
+	}
+
+	~ScopedSurfaceGuard() noexcept
+	{
+		(void)ReleaseNow();
 	}
 };
 
 } // namespace
+
+VplOps VplOps::Default()
+{
+	VplOps ops{};
+	ops.getSurface = [](mfxSession s, mfxFrameSurface1 **out) {
+		return MFXMemory_GetSurfaceForEncode(s, out);
+	};
+	ops.encodeAsync = [](mfxSession s, mfxEncodeCtrl *ctrl, mfxFrameSurface1 *surf,
+			     mfxBitstream *bs, mfxSyncPoint *sp) {
+		return MFXVideoENCODE_EncodeFrameAsync(s, ctrl, surf, bs, sp);
+	};
+	ops.syncOp = [](mfxSession s, mfxSyncPoint sp, mfxU32 waitMs) {
+		return MFXVideoCORE_SyncOperation(s, sp, waitMs);
+	};
+	ops.encodeClose = [](mfxSession s) { return MFXVideoENCODE_Close(s); };
+	ops.sessionClose = [](mfxSession s) { return MFXClose(s); };
+	ops.sleepMs = [](uint32_t ms) { Sleep(ms); };
+	return ops;
+}
+
+bool ValidateNv12Dimensions(uint32_t width, uint32_t height, std::string *errOut)
+{
+	if (width < 16u || height < 16u) {
+		if (errOut) {
+			*errOut = "NV12 video dimensions must be at least 16x16 (got " +
+				  std::to_string(width) + "x" + std::to_string(height) + ")";
+		}
+		return false;
+	}
+	if ((width & 1u) != 0 || (height & 1u) != 0) {
+		if (errOut) {
+			*errOut = "NV12 video dimensions must be even (got " +
+				  std::to_string(width) + "x" + std::to_string(height) + ")";
+		}
+		return false;
+	}
+	if (width > 65520u || height > 65520u || Align16(width) > 65535u ||
+	    Align16(height) > 65535u) {
+		if (errOut) {
+			*errOut = "NV12 aligned video dimensions overflow mfxU16 limit (got " +
+				  std::to_string(width) + "x" + std::to_string(height) + ")";
+		}
+		return false;
+	}
+	return true;
+}
 
 const char *MfxStatusToString(mfxStatus st) noexcept
 {
@@ -214,7 +308,6 @@ mfxU64 TsObsToMfx(int64_t obsTs, uint32_t fpsNum) noexcept
 {
 	if (fpsNum == 0 || obsTs <= 0)
 		return 0;
-	// OBS frame->pts is in units of 1 / fpsNum seconds; convert to 90 kHz ticks.
 	return static_cast<mfxU64>((obsTs * 90000LL) / static_cast<int64_t>(fpsNum));
 }
 
@@ -306,9 +399,6 @@ bool EnsureHevcIdrParameterSets(const uint8_t *packetData, size_t packetSize,
 	if (!needVps && !needSps && !needPps)
 		return false;
 
-	// Build canonical access unit:
-	//   [leading AUD(35), if any] -> VPS(32) -> SPS(33) -> PPS(34) -> remaining NALs
-	// preserving existing parameter sets without duplicating them.
 	outPacket.clear();
 	outPacket.reserve(packetSize + cachedVps.size() + cachedSps.size() + cachedPps.size());
 
@@ -342,26 +432,60 @@ bool EnsureHevcIdrParameterSets(const uint8_t *packetData, size_t packetSize,
 	return true;
 }
 
-VplEncoder::VplEncoder(LogCallback logger) : m_logger(std::move(logger)) {}
+VplEncoder::VplEncoder(LogCallback logger)
+	: m_logger(std::move(logger)), m_ops(VplOps::Default())
+{
+}
 
-VplEncoder::~VplEncoder()
+VplEncoder::~VplEncoder() noexcept
 {
 	Close();
 }
 
-void VplEncoder::Log(LogLevel level, const std::string &msg) const
+void VplEncoder::Log(LogLevel level, const std::string &msg) const noexcept
 {
-	if (m_logger)
+	if (!m_logger)
+		return;
+	try {
 		m_logger(level, msg);
+	} catch (...) {
+	}
 }
 
-void VplEncoder::SetFatal(const std::string &reason, std::string *errOut)
+void VplEncoder::LogNoThrow(LogLevel level, const char *msg) const noexcept
+{
+	if (!m_logger || !msg)
+		return;
+	try {
+		m_logger(level, std::string(msg));
+	} catch (...) {
+	}
+}
+
+void VplEncoder::SetFatal(const std::string &reason, std::string *errOut) noexcept
 {
 	m_fatalError = true;
-	m_lastError = reason;
-	if (errOut)
-		*errOut = reason;
+	try {
+		m_lastError = reason;
+		if (errOut)
+			*errOut = reason;
+	} catch (...) {
+	}
 	Log(LogLevel::Error, reason);
+}
+
+void VplEncoder::SetFatalNoAlloc(const char *reason, std::string *errOut) noexcept
+{
+	m_fatalError = true;
+	try {
+		if (reason) {
+			m_lastError.assign(reason);
+			if (errOut)
+				errOut->assign(reason);
+		}
+	} catch (...) {
+	}
+	LogNoThrow(LogLevel::Error, reason);
 }
 
 void VplEncoder::SimulateFatalStateForTest(const std::string &reason)
@@ -387,14 +511,13 @@ bool VplEncoder::CreateAndVerifyD3D11(const AdapterInfo &adapter, std::string *e
 				       D3D11_SDK_VERSION, &m_d3dDevice, &actualFl, &m_d3dContext);
 	if (FAILED(hr) || !m_d3dDevice || !m_d3dContext) {
 		std::ostringstream oss;
-		oss << "D3D11CreateDevice failed for '" << adapter.displayLabel
-		    << "' (hr=0x" << std::hex << static_cast<unsigned long>(hr) << ")";
+		oss << "D3D11CreateDevice failed for '" << adapter.displayLabel << "' (hr=0x"
+		    << std::hex << static_cast<unsigned long>(hr) << ")";
 		if (errOut)
 			*errOut = oss.str();
 		return false;
 	}
 
-	// Bidirectional verification step 1: back-query D3D11 device's actual DXGI adapter LUID.
 	ComPtr<IDXGIDevice> dxgiDev;
 	ComPtr<IDXGIAdapter> boundAdapter;
 	DXGI_ADAPTER_DESC boundDesc{};
@@ -429,7 +552,7 @@ bool VplEncoder::CreateAndVerifySession(const AdapterInfo &adapter, std::string 
 {
 	if (!VplRuntime::Instance().CreateSession(adapter.implIdx, &m_session, errOut))
 		return false;
-	m_sessionCreated = true;
+	m_sessionFromRuntime = true;
 
 	mfxStatus st = MFXVideoCORE_SetHandle(m_session, MFX_HANDLE_D3D11_DEVICE, m_d3dDevice.Get());
 	if (st != MFX_ERR_NONE) {
@@ -441,7 +564,6 @@ bool VplEncoder::CreateAndVerifySession(const AdapterInfo &adapter, std::string 
 		return false;
 	}
 
-	// Bidirectional verification step 2: verify GetHandle matches our D3D11 device + QueryVersion + QueryPlatform.
 	mfxHDL boundHandle = nullptr;
 	st = MFXVideoCORE_GetHandle(m_session, MFX_HANDLE_D3D11_DEVICE, &boundHandle);
 	if (st != MFX_ERR_NONE || boundHandle != m_d3dDevice.Get()) {
@@ -501,9 +623,11 @@ bool VplEncoder::CreateAndVerifySession(const AdapterInfo &adapter, std::string 
 
 bool VplEncoder::NegotiateAndInitEncoder(const EncoderConfig &config, std::string *errOut)
 {
-	if (config.width == 0 || config.height == 0 || config.fpsNum == 0 || config.fpsDen == 0) {
+	if (!ValidateNv12Dimensions(config.width, config.height, errOut))
+		return false;
+	if (config.fpsNum == 0 || config.fpsDen == 0) {
 		if (errOut)
-			*errOut = "Invalid video dimensions or frame rate";
+			*errOut = "Invalid video frame rate (fpsNum/fpsDen must be non-zero)";
 		return false;
 	}
 
@@ -550,11 +674,9 @@ bool VplEncoder::NegotiateAndInitEncoder(const EncoderConfig &config, std::strin
 		const char *label;
 	};
 
-	// Build bounded configuration-only retry list preserving original user intent.
 	std::vector<AttemptSpec> attempts;
 	attempts.push_back({reqLowPower, reqLaDepth, "requested"});
 	if (reqLaDepth > 0) {
-		// LookAheadDepth=0 instructs driver to use its default (not hardcoded disable).
 		attempts.push_back({reqLowPower, 0, "lookahead=0(driver-default)"});
 	}
 	if (config.lowPower == LowPowerMode::Auto) {
@@ -583,8 +705,6 @@ bool VplEncoder::NegotiateAndInitEncoder(const EncoderConfig &config, std::strin
 		params.mfx.TargetUsage = std::clamp<mfxU16>(config.targetUsage, MFX_TARGETUSAGE_1,
 							    MFX_TARGETUSAGE_7);
 		params.mfx.NumSlice = 0;
-		// Unconditionally set IdrInterval = 1 for HEVC so every GOP starts with an IDR keyframe
-		// (both repeat_headers=false Recording/Replay Buffer and repeat_headers=true muxers).
 		params.mfx.IdrInterval = 1;
 		params.mfx.GopPicSize = gopPicSize;
 		params.mfx.GopRefDist = static_cast<mfxU16>(std::min<uint16_t>(config.bframes, 3) + 1);
@@ -694,7 +814,12 @@ bool VplEncoder::NegotiateAndInitEncoder(const EncoderConfig &config, std::strin
 	for (size_t i = 0; i < attempts.size(); ++i) {
 		const auto &attempt = attempts[i];
 		if (m_encodeInitialized) {
-			MFXVideoENCODE_Close(m_session);
+			const mfxStatus cSt = m_ops.encodeClose(m_session);
+			if (cSt != MFX_ERR_NONE) {
+				Log(LogLevel::Warning,
+				    "MFXVideoENCODE_Close before retry returned " +
+					    std::string(MfxStatusToString(cSt)));
+			}
 			m_encodeInitialized = false;
 		}
 
@@ -732,7 +857,6 @@ bool VplEncoder::NegotiateAndInitEncoder(const EncoderConfig &config, std::strin
 			break;
 		}
 
-		// Verify Query did not silently mutate core encoding contract.
 		if (outParams.mfx.CodecId != MFX_CODEC_HEVC ||
 		    outParams.mfx.RateControlMethod != reqRateControl ||
 		    outParams.mfx.FrameInfo.FourCC != MFX_FOURCC_NV12 ||
@@ -750,26 +874,34 @@ bool VplEncoder::NegotiateAndInitEncoder(const EncoderConfig &config, std::strin
 
 		mfxStatus iSt = MFXVideoENCODE_Init(m_session, &outParams);
 		if (iSt == MFX_WRN_PARTIAL_ACCELERATION) {
-			MFXVideoENCODE_Close(m_session);
+			(void)m_ops.encodeClose(m_session);
 			lastFailure = "MFXVideoENCODE_Init returned MFX_WRN_PARTIAL_ACCELERATION "
 				      "(refusing partial/software acceleration fallback)";
 			break;
 		}
 		if (iSt < MFX_ERR_NONE) {
-			// Ensure encoder state is cleanly closed before any retry.
-			MFXVideoENCODE_Close(m_session);
+			const mfxStatus cSt = m_ops.encodeClose(m_session);
 			lastFailure = "MFXVideoENCODE_Init [" + std::string(attempt.label) +
 				      "] failed: " + MfxStatusToString(iSt) + " (" +
-				      std::to_string(static_cast<int>(iSt)) + ")";
-			// Scoped driver quirk: Intel Arc drivers (e.g. B580 32.0.101.9175) return
-			// MFX_ERR_NULL_PTR (-2) from Init specifically when LookAheadDepth > 0 is
-			// rejected under CBR/VBR + LowPower=ON even though all pointers are non-null.
+				      std::to_string(static_cast<int>(iSt)) +
+				      "), cleanupClose=" + MfxStatusToString(cSt);
+			// Strictly scoped driver quirk (S2): Intel Arc drivers (e.g., B580 32.0.101.9175)
+			// return MFX_ERR_NULL_PTR (-2) from Init ONLY when LookAheadDepth > 0 is requested
+			// under CBR/VBR + LowPower=ON even though all parameter pointers are verified non-null.
 			const bool retryableLaInitQuirk =
-				(attempt.lookAheadDepth > 0 && iSt == MFX_ERR_NULL_PTR);
+				(iSt == MFX_ERR_NULL_PTR &&
+				 (reqRateControl == MFX_RATECONTROL_CBR ||
+				  reqRateControl == MFX_RATECONTROL_VBR) &&
+				 attempt.lowPower == MFX_CODINGOPTION_ON &&
+				 attempt.lookAheadDepth > 0);
 			if ((IsConfigClassFailure(iSt) || retryableLaInitQuirk) &&
 			    (i + 1 < attempts.size())) {
 				Log(LogLevel::Warning,
-				    lastFailure + "; retrying next bounded configuration");
+				    lastFailure + " [RC=" + RateControlToString(reqRateControl) +
+					    ", LowPower=" + LowPowerToString(attempt.lowPower) +
+					    ", LookAheadDepth=" +
+					    std::to_string(attempt.lookAheadDepth) +
+					    "]; retrying next bounded configuration");
 				continue;
 			}
 			break;
@@ -793,14 +925,17 @@ bool VplEncoder::NegotiateAndInitEncoder(const EncoderConfig &config, std::strin
 		return false;
 	}
 
-	// Read back actual negotiated parameters via GetVideoParam.
+	// Read back actual negotiated parameters + VUI via GetVideoParam.
 	mfxVideoParam actual{};
 	mfxExtCodingOption2 actualCo2{};
 	actualCo2.Header.BufferId = MFX_EXTBUFF_CODING_OPTION2;
 	actualCo2.Header.BufferSz = sizeof(actualCo2);
-	mfxExtBuffer *actualExt[] = {&actualCo2.Header};
+	mfxExtVideoSignalInfo actualVsi{};
+	actualVsi.Header.BufferId = MFX_EXTBUFF_VIDEO_SIGNAL_INFO;
+	actualVsi.Header.BufferSz = sizeof(actualVsi);
+	mfxExtBuffer *actualExt[] = {&actualCo2.Header, &actualVsi.Header};
 	actual.ExtParam = actualExt;
-	actual.NumExtParam = 1;
+	actual.NumExtParam = 2;
 
 	mfxStatus gSt = MFXVideoENCODE_GetVideoParam(m_session, &actual);
 	if (gSt < MFX_ERR_NONE) {
@@ -811,7 +946,6 @@ bool VplEncoder::NegotiateAndInitEncoder(const EncoderConfig &config, std::strin
 		return false;
 	}
 
-	// Verify GetVideoParam confirms core contract was preserved.
 	if (actual.mfx.CodecId != MFX_CODEC_HEVC ||
 	    actual.mfx.RateControlMethod != reqRateControl ||
 	    actual.mfx.FrameInfo.FourCC != MFX_FOURCC_NV12 ||
@@ -831,7 +965,6 @@ bool VplEncoder::NegotiateAndInitEncoder(const EncoderConfig &config, std::strin
 		return false;
 	}
 
-	// Warn clearly if driver overrode explicit LowPower or LookAheadDepth request.
 	if (config.lowPower != LowPowerMode::Auto && actual.mfx.LowPower != reqLowPower) {
 		Log(LogLevel::Warning,
 		    "Driver overrode explicit LowPower request: requested=" +
@@ -875,6 +1008,10 @@ bool VplEncoder::NegotiateAndInitEncoder(const EncoderConfig &config, std::strin
 	       << ", GopRefDist=" << actual.mfx.GopRefDist
 	       << ", IdrInterval=" << actual.mfx.IdrInterval
 	       << ", RepeatPPS=" << actualCo2.RepeatPPS
+	       << ", VUI(full=" << actualVsi.VideoFullRange
+	       << ",cp=" << actualVsi.ColourPrimaries
+	       << ",tc=" << actualVsi.TransferCharacteristics
+	       << ",mc=" << actualVsi.MatrixCoefficients << ")"
 	       << ", BufferSizeInKB=" << actual.mfx.BufferSizeInKB
 	       << ", BRCParamMultiplier=" << mult
 	       << ", initialSlotBytes=" << initialSlotBytes;
@@ -934,7 +1071,6 @@ bool VplEncoder::ExtractHeaders(std::string *errOut)
 	SplitHevcParameterSets(spsBuf.data(), extSpsPps.SPSBufSize, m_vps, m_sps, m_pps);
 	SplitHevcParameterSets(ppsBuf.data(), extSpsPps.PPSBufSize, m_vps, m_sps, m_pps);
 
-	// Fallback if driver returned raw buffers without split overlap
 	if (m_vps.empty() && extVps.VPSBufSize > 0)
 		m_vps.assign(vpsBuf.begin(), vpsBuf.begin() + extVps.VPSBufSize);
 	if (m_sps.empty() && extSpsPps.SPSBufSize > 0)
@@ -969,6 +1105,9 @@ bool VplEncoder::AllocateTaskPool(size_t initialSlotBytes, uint32_t poolSize, st
 	m_slots.clear();
 	m_inFlightOrder.clear();
 	m_pendingPackets.clear();
+	m_pendingBytes = 0;
+	// Explicit pipeline-derived pending packet FIFO bound (B3).
+	m_maxPendingPackets = static_cast<size_t>(poolSize) * 2u + 4u;
 
 	try {
 		m_slots.resize(poolSize);
@@ -990,6 +1129,7 @@ bool VplEncoder::AllocateTaskPool(size_t initialSlotBytes, uint32_t poolSize, st
 bool VplEncoder::Init(const AdapterInfo &adapter, const EncoderConfig &config, std::string *errOut)
 {
 	Close();
+	m_ops = VplOps::Default();
 	m_adapter = adapter;
 	m_config = config;
 	m_negotiated = {};
@@ -1000,11 +1140,36 @@ bool VplEncoder::Init(const AdapterInfo &adapter, const EncoderConfig &config, s
 	    !CreateAndVerifySession(adapter, errOut) ||
 	    !NegotiateAndInitEncoder(config, errOut) ||
 	    !ExtractHeaders(errOut)) {
-		// RAII-consistent partial-init cleanup
 		Close();
 		return false;
 	}
 	return true;
+}
+
+bool VplEncoder::InitForUnitTest(const EncoderConfig &config, uint32_t asyncDepth,
+				 size_t initialSlotBytes, VplOps ops, std::string *errOut)
+{
+	Close();
+	if (!ValidateNv12Dimensions(config.width, config.height, errOut))
+		return false;
+
+	m_ops = std::move(ops);
+	if (!m_ops.sleepMs)
+		m_ops.sleepMs = [](uint32_t) {};
+	m_adapter = {};
+	m_adapter.displayLabel = "UnitTestAdapter";
+	m_config = config;
+	m_negotiated = {};
+	m_negotiated.asyncDepth = static_cast<uint16_t>(std::max<uint32_t>(1u, asyncDepth));
+	m_negotiated.initialSlotBytes = initialSlotBytes;
+	m_fatalError = false;
+	m_lastError.clear();
+	m_session = reinterpret_cast<mfxSession>(static_cast<uintptr_t>(0x1));
+	m_sessionFromRuntime = false;
+	m_encodeInitialized = true;
+
+	const uint32_t poolSize = std::max<uint32_t>(4u, m_negotiated.asyncDepth);
+	return AllocateTaskPool(initialSlotBytes, poolSize, errOut);
 }
 
 bool VplEncoder::GrowIdleSlotBuffer(TaskSlot &slot, std::string *errOut)
@@ -1027,9 +1192,7 @@ bool VplEncoder::GrowIdleSlotBuffer(TaskSlot &slot, std::string *errOut)
 		    "Grew idle bitstream slot buffer to " + std::to_string(*nextSize) + " bytes");
 		return true;
 	} catch (const std::bad_alloc &) {
-		SetFatal("Out of memory growing bitstream slot buffer to " +
-				 std::to_string(*nextSize) + " bytes",
-			 errOut);
+		SetFatalNoAlloc("Out of memory growing bitstream slot buffer", errOut);
 		return false;
 	}
 }
@@ -1053,14 +1216,15 @@ bool VplEncoder::SyncSlotAndEnqueuePacket(size_t slotIdx, NoProgressBudget &budg
 				 errOut);
 			return false;
 		}
-		// Wait in bounded slices up to remaining budget (never reset budget to 60s per wait).
 		const mfxU32 waitSlice = std::min<mfxU32>(rem, 1000u);
-		mfxStatus st = MFXVideoCORE_SyncOperation(m_session, slot.syncp, waitSlice);
+		mfxStatus st = m_ops.syncOp(m_session, slot.syncp, waitSlice);
 		if (st == MFX_WRN_IN_EXECUTION) {
-			// Still executing: NOT forward progress, and MUST NOT touch or resize slot.buffer!
+			// Still executing: NOT forward progress, and MUST NOT touch/resize slot.buffer!
 			continue;
 		}
 		if (st != MFX_ERR_NONE) {
+			// Keep slot.inFlight intact on error so Close() accurately sees unfinished state
+			// and terminates the session safely via MFXVideoENCODE_Close / MFXClose.
 			SetFatal("MFXVideoCORE_SyncOperation failed on '" + m_adapter.displayLabel +
 					 "': " + MfxStatusToString(st) + " (" +
 					 std::to_string(static_cast<int>(st)) + ")",
@@ -1068,11 +1232,9 @@ bool VplEncoder::SyncSlotAndEnqueuePacket(size_t slotIdx, NoProgressBudget &budg
 			return false;
 		}
 
-		// Sync completed: forward progress achieved!
-		budget.RecordProgress();
+		// Sync completed cleanly: release slot ownership from in-flight ring.
 		slot.syncp = nullptr;
 		slot.inFlight = false;
-
 		if (!m_inFlightOrder.empty() && m_inFlightOrder.front() == slotIdx) {
 			m_inFlightOrder.pop_front();
 		} else {
@@ -1081,7 +1243,6 @@ bool VplEncoder::SyncSlotAndEnqueuePacket(size_t slotIdx, NoProgressBudget &budg
 				m_inFlightOrder.erase(it);
 		}
 
-		// Validate DataOffset / DataLength against actual slot buffer bounds.
 		const size_t offset = static_cast<size_t>(slot.bs.DataOffset);
 		const size_t length = static_cast<size_t>(slot.bs.DataLength);
 		if (offset > slot.buffer.size() || length > slot.buffer.size() - offset) {
@@ -1092,8 +1253,29 @@ bool VplEncoder::SyncSlotAndEnqueuePacket(size_t slotIdx, NoProgressBudget &budg
 				 errOut);
 			return false;
 		}
+		if (length == 0) {
+			// B3: Do not silently swallow a zero-length synced encode output.
+			SetFatal("MFXVideoCORE_SyncOperation succeeded with zero DataLength on '" +
+					 m_adapter.displayLabel + "'",
+				 errOut);
+			return false;
+		}
 
-		if (length > 0) {
+		// Enforce explicit pipeline-derived pending queue bounds (B3).
+		if (m_pendingPackets.size() >= m_maxPendingPackets ||
+		    m_pendingBytes > kMaxPendingPacketBytes ||
+		    length > kMaxPendingPacketBytes - m_pendingBytes) {
+			SetFatal("Pending packet FIFO exceeded bounded limit (count=" +
+					 std::to_string(m_pendingPackets.size()) + "/" +
+					 std::to_string(m_maxPendingPackets) + ", bytes=" +
+					 std::to_string(m_pendingBytes + length) + "/" +
+					 std::to_string(kMaxPendingPacketBytes) + ")",
+				 errOut);
+			return false;
+		}
+
+		// B4: Catch std::bad_alloc during packet copy/enqueue so exceptions never escape into C.
+		try {
 			EncodedPacket pkt{};
 			pkt.frameType = slot.bs.FrameType;
 			pkt.keyframe = (slot.bs.FrameType & MFX_FRAMETYPE_IDR) != 0;
@@ -1114,27 +1296,70 @@ bool VplEncoder::SyncSlotAndEnqueuePacket(size_t slotIdx, NoProgressBudget &budg
 			} else {
 				pkt.data.assign(rawPtr, rawPtr + length);
 			}
+			const size_t pktBytes = pkt.data.size();
 			m_pendingPackets.push_back(std::move(pkt));
+			m_pendingBytes += pktBytes;
+		} catch (const std::bad_alloc &) {
+			SetFatalNoAlloc("Out of memory copying encoded packet into pending FIFO",
+					errOut);
+			return false;
 		}
 
 		slot.bs.DataOffset = 0;
 		slot.bs.DataLength = 0;
+		// Real packet produced: record forward progress.
+		budget.RecordProgress();
 		return true;
 	}
 }
 
-bool VplEncoder::SyncExternalSyncPoint(mfxSyncPoint syncp, size_t slotIdx, NoProgressBudget &budget,
-				       std::string *errOut)
+bool VplEncoder::HandleBusySyncPoint(mfxSyncPoint syncp, NoProgressBudget &budget,
+				     std::string *errOut)
 {
-	// Used if MFX_WRN_DEVICE_BUSY ever returns a non-null syncp on the current slot.
-	TaskSlot &slot = m_slots[slotIdx];
-	slot.syncp = syncp;
-	slot.inFlight = true;
-	m_inFlightOrder.push_back(slotIdx);
-	return SyncSlotAndEnqueuePacket(slotIdx, budget, errOut);
+	// B3: Separate BUSY wait from newly submitted output tasks.
+	// 1. If `syncp` belongs to a known in-flight slot, drain in strict FIFO decode order up through
+	//    that slot so output ordering and slot ownership are never violated.
+	for (size_t pos = 0; pos < m_inFlightOrder.size(); ++pos) {
+		const size_t slotIdx = m_inFlightOrder[pos];
+		if (m_slots[slotIdx].inFlight && m_slots[slotIdx].syncp == syncp) {
+			const size_t toSync = pos + 1;
+			for (size_t k = 0; k < toSync; ++k) {
+				if (!SyncSlotAndEnqueuePacket(m_inFlightOrder.front(), budget,
+							      errOut)) {
+					return false;
+				}
+			}
+			return true;
+		}
+	}
+
+	// 2. Otherwise `syncp` is an unknown/external BUSY barrier point: synchronize it ONLY as a wait
+	//    barrier within the remaining budget. NEVER bind it to an idle slot, NEVER fabricate packet
+	//    bytes from the idle slot, and NEVER reset the no-progress budget (no frame accepted/emitted).
+	while (true) {
+		const uint32_t rem = budget.RemainingMs();
+		if (rem == 0) {
+			SetFatal("MFX_WRN_DEVICE_BUSY external sync point timed out after " +
+					 std::to_string(m_config.noProgressTimeoutMs) +
+					 " ms with no forward progress",
+				 errOut);
+			return false;
+		}
+		const mfxU32 waitSlice = std::min<mfxU32>(rem, 1000u);
+		mfxStatus st = m_ops.syncOp(m_session, syncp, waitSlice);
+		if (st == MFX_WRN_IN_EXECUTION)
+			continue;
+		if (st == MFX_ERR_NONE)
+			return true;
+		SetFatal("MFX_WRN_DEVICE_BUSY external SyncOperation failed: " +
+				 std::string(MfxStatusToString(st)) + " (" +
+				 std::to_string(static_cast<int>(st)) + ")",
+			 errOut);
+		return false;
+	}
 }
 
-bool VplEncoder::PopPendingToOutput(EncodedPacket **outPacket, bool *receivedPacket)
+bool VplEncoder::PopPendingToOutput(EncodedPacket **outPacket, bool *receivedPacket) noexcept
 {
 	if (m_pendingPackets.empty()) {
 		if (outPacket)
@@ -1143,8 +1368,10 @@ bool VplEncoder::PopPendingToOutput(EncodedPacket **outPacket, bool *receivedPac
 			*receivedPacket = false;
 		return false;
 	}
+	const size_t frontBytes = m_pendingPackets.front().data.size();
 	m_outputPacket = std::move(m_pendingPackets.front());
 	m_pendingPackets.pop_front();
+	m_pendingBytes = (m_pendingBytes >= frontBytes) ? (m_pendingBytes - frontBytes) : 0;
 	if (outPacket)
 		*outPacket = &m_outputPacket;
 	if (receivedPacket)
@@ -1178,12 +1405,13 @@ bool VplEncoder::EncodeFrame(const RawNv12Frame &frame, EncodedPacket **outPacke
 
 	NoProgressBudget budget(m_config.noProgressTimeoutMs);
 
-	// Step 1: Acquire an internal VPL video-memory encode surface, handling transient timeout/backpressure
-	// within the shared remaining no-progress budget.
-	ScopedSurfaceRelease surfGuard;
+	ScopedSurfaceGuard surfGuard;
+	surfGuard.logFn = [this](LogLevel lvl, const char *m) { LogNoThrow(lvl, m); };
+
+	// Step 1: Acquire an internal VPL video-memory encode surface within the remaining no-progress budget.
 	while (true) {
 		mfxFrameSurface1 *surf = nullptr;
-		mfxStatus gSt = MFXMemory_GetSurfaceForEncode(m_session, &surf);
+		mfxStatus gSt = m_ops.getSurface(m_session, &surf);
 		if (gSt == MFX_ERR_NONE && surf != nullptr) {
 			surfGuard.surf = surf;
 			break;
@@ -1202,7 +1430,7 @@ bool VplEncoder::EncodeFrame(const RawNv12Frame &frame, EncodedPacket **outPacke
 					 errOut);
 				return false;
 			}
-			Sleep(1);
+			m_ops.sleepMs(1);
 			continue;
 		}
 		SetFatal("MFXMemory_GetSurfaceForEncode failed: " +
@@ -1212,10 +1440,11 @@ bool VplEncoder::EncodeFrame(const RawNv12Frame &frame, EncodedPacket **outPacke
 		return false;
 	}
 
-	// Step 2: Map surface for write and copy Y + UV planes honoring independent OBS linesizes and VPL Pitch.
+	// Step 2: Map surface for write and copy Y + UV planes honoring independent linesizes and VPL Pitch.
 	mfxFrameSurface1 *surf = surfGuard.surf;
 	if (!surf->FrameInterface || !surf->FrameInterface->Map || !surf->FrameInterface->Unmap ||
 	    !surf->FrameInterface->Release) {
+		// ReleaseNow() in guard handles null Release safely without crashing.
 		SetFatal("VPL encode surface has incomplete FrameInterface", errOut);
 		return false;
 	}
@@ -1237,7 +1466,7 @@ bool VplEncoder::EncodeFrame(const RawNv12Frame &frame, EncodedPacket **outPacke
 	}
 
 	const uint32_t h = m_config.height;
-	const uint32_t uvH = (h + 1u) / 2u;
+	const uint32_t uvH = h / 2u;
 	for (uint32_t row = 0; row < h; ++row) {
 		std::memcpy(surf->Data.Y + static_cast<size_t>(row) * pitch,
 			    frame.yPlane + static_cast<size_t>(row) * frame.yLinesize,
@@ -1249,8 +1478,7 @@ bool VplEncoder::EncodeFrame(const RawNv12Frame &frame, EncodedPacket **outPacke
 			    m_config.width);
 	}
 
-	mfxStatus unmapSt = surf->FrameInterface->Unmap(surf);
-	surfGuard.mapped = false;
+	mfxStatus unmapSt = surfGuard.UnmapNow();
 	if (unmapSt != MFX_ERR_NONE) {
 		SetFatal("FrameInterface->Unmap failed: " +
 				 std::string(MfxStatusToString(unmapSt)) + " (" +
@@ -1263,7 +1491,7 @@ bool VplEncoder::EncodeFrame(const RawNv12Frame &frame, EncodedPacket **outPacke
 	surf->Info.CropW = static_cast<mfxU16>(m_config.width);
 	surf->Info.CropH = static_cast<mfxU16>(m_config.height);
 
-	// Step 3: Submit current input frame cleanly (always ingest input or fail; never skip input to drain queue).
+	// Step 3: Submit current input frame cleanly (always ingest input or fail; never skip input).
 	auto findIdleSlot = [&]() -> std::optional<size_t> {
 		for (size_t i = 0; i < m_slots.size(); ++i) {
 			if (!m_slots[i].inFlight)
@@ -1275,7 +1503,6 @@ bool VplEncoder::EncodeFrame(const RawNv12Frame &frame, EncodedPacket **outPacke
 	while (true) {
 		auto idleSlot = findIdleSlot();
 		if (!idleSlot.has_value()) {
-			// Task ring full: sync oldest in-flight task to free a slot.
 			if (m_inFlightOrder.empty()) {
 				SetFatal("Internal state error: no idle slot and no in-flight tasks",
 					 errOut);
@@ -1291,15 +1518,28 @@ bool VplEncoder::EncodeFrame(const RawNv12Frame &frame, EncodedPacket **outPacke
 		slot.BindBitstream();
 		mfxSyncPoint syncp = nullptr;
 
-		mfxStatus st = MFXVideoENCODE_EncodeFrameAsync(m_session, nullptr, surf, &slot.bs,
-							       &syncp);
+		mfxStatus st = m_ops.encodeAsync(m_session, nullptr, surf, &slot.bs, &syncp);
 
 		if (st == MFX_ERR_NONE) {
-			if (syncp != nullptr) {
+			if (syncp == nullptr) {
+				// B3: MFX_ERR_NONE from EncodeFrameAsync MUST provide a valid syncp.
+				SetFatal("MFXVideoENCODE_EncodeFrameAsync returned MFX_ERR_NONE "
+					 "with null syncp",
+					 errOut);
+				return false;
+			}
+			// Guard deque push_back so bad_alloc never loses track of in-flight syncp.
+			try {
+				m_inFlightOrder.push_back(slotIdx);
+			} catch (const std::bad_alloc &) {
 				slot.syncp = syncp;
 				slot.inFlight = true;
-				m_inFlightOrder.push_back(slotIdx);
+				SetFatalNoAlloc("Out of memory recording in-flight encode syncp",
+						errOut);
+				return false;
 			}
+			slot.syncp = syncp;
+			slot.inFlight = true;
 			budget.RecordProgress();
 			break;
 		}
@@ -1311,18 +1551,13 @@ bool VplEncoder::EncodeFrame(const RawNv12Frame &frame, EncodedPacket **outPacke
 					 errOut);
 				return false;
 			}
-			// Input accepted, encoder needs more frames (e.g., B-frame/LookAhead warmup).
 			budget.RecordProgress();
 			break;
 		}
 
 		if (st == MFX_WRN_DEVICE_BUSY) {
-			// Input NOT accepted. Per Intel VPL Error Handling Guide:
-			// 1. Handle any returned syncp first;
-			// 2. Else sync oldest in-flight syncp within remaining 60s budget;
-			// 3. Else Sleep(1) and retry (no busy-spin).
 			if (syncp != nullptr) {
-				if (!SyncExternalSyncPoint(syncp, slotIdx, budget, errOut))
+				if (!HandleBusySyncPoint(syncp, budget, errOut))
 					return false;
 				continue;
 			}
@@ -1339,12 +1574,11 @@ bool VplEncoder::EncodeFrame(const RawNv12Frame &frame, EncodedPacket **outPacke
 					 errOut);
 				return false;
 			}
-			Sleep(1);
+			m_ops.sleepMs(1);
 			continue;
 		}
 
 		if (st == MFX_ERR_NOT_ENOUGH_BUFFER) {
-			// Input NOT accepted; grow only if no syncp was returned on this idle slot.
 			if (syncp != nullptr) {
 				SetFatal("MFX_ERR_NOT_ENOUGH_BUFFER returned unexpected non-null syncp",
 					 errOut);
@@ -1355,8 +1589,6 @@ bool VplEncoder::EncodeFrame(const RawNv12Frame &frame, EncodedPacket **outPacke
 			continue;
 		}
 
-		// Any other status (including unknown positive warnings or fatal device errors):
-		// NEVER silently drop input; fail explicitly.
 		SetFatal("MFXVideoENCODE_EncodeFrameAsync failed on '" + m_adapter.displayLabel +
 				 "': " + MfxStatusToString(st) + " (" +
 				 std::to_string(static_cast<int>(st)) +
@@ -1366,8 +1598,7 @@ bool VplEncoder::EncodeFrame(const RawNv12Frame &frame, EncodedPacket **outPacke
 	}
 
 	// Release our local reference to the VPL internal surface immediately (VPL holds internal ref until done).
-	mfxStatus relSt = surf->FrameInterface->Release(surf);
-	surfGuard.surf = nullptr;
+	mfxStatus relSt = surfGuard.ReleaseNow();
 	if (relSt != MFX_ERR_NONE) {
 		SetFatal("FrameInterface->Release failed: " +
 				 std::string(MfxStatusToString(relSt)) + " (" +
@@ -1377,9 +1608,6 @@ bool VplEncoder::EncodeFrame(const RawNv12Frame &frame, EncodedPacket **outPacke
 	}
 
 	// Step 4: Steady-state delivery:
-	// - If pending FIFO already has a packet, deliver oldest queued packet immediately.
-	// - Else if in-flight count has reached AsyncDepth, sync oldest in-flight task to deliver 1 packet
-	//   (keeps pipeline full while maintaining bounded latency matching AsyncDepth).
 	if (m_pendingPackets.empty() &&
 	    m_inFlightOrder.size() >= static_cast<size_t>(m_negotiated.asyncDepth)) {
 		if (!SyncSlotAndEnqueuePacket(m_inFlightOrder.front(), budget, errOut))
@@ -1410,7 +1638,6 @@ bool VplEncoder::Drain(std::vector<EncodedPacket> &outPackets, std::string *errO
 		return std::nullopt;
 	};
 
-	// Flush buffered frames by submitting NULL surface until MFX_ERR_MORE_DATA.
 	while (true) {
 		auto idleSlot = findIdleSlot();
 		if (!idleSlot.has_value()) {
@@ -1426,23 +1653,38 @@ bool VplEncoder::Drain(std::vector<EncodedPacket> &outPackets, std::string *errO
 		slot.BindBitstream();
 		mfxSyncPoint syncp = nullptr;
 
-		mfxStatus st = MFXVideoENCODE_EncodeFrameAsync(m_session, nullptr, nullptr,
-							       &slot.bs, &syncp);
+		mfxStatus st = m_ops.encodeAsync(m_session, nullptr, nullptr, &slot.bs, &syncp);
 		if (st == MFX_ERR_NONE) {
-			if (syncp != nullptr) {
+			if (syncp == nullptr) {
+				SetFatal("Drain EncodeFrameAsync returned MFX_ERR_NONE with null syncp",
+					 errOut);
+				return false;
+			}
+			try {
+				m_inFlightOrder.push_back(slotIdx);
+			} catch (const std::bad_alloc &) {
 				slot.syncp = syncp;
 				slot.inFlight = true;
-				m_inFlightOrder.push_back(slotIdx);
+				SetFatalNoAlloc("Out of memory recording drain syncp", errOut);
+				return false;
 			}
+			slot.syncp = syncp;
+			slot.inFlight = true;
 			budget.RecordProgress();
 			continue;
 		}
 		if (st == MFX_ERR_MORE_DATA) {
+			if (syncp != nullptr) {
+				SetFatal("Drain EncodeFrameAsync returned MFX_ERR_MORE_DATA with "
+					 "unexpected non-null syncp",
+					 errOut);
+				return false;
+			}
 			break;
 		}
 		if (st == MFX_WRN_DEVICE_BUSY) {
 			if (syncp != nullptr) {
-				if (!SyncExternalSyncPoint(syncp, slotIdx, budget, errOut))
+				if (!HandleBusySyncPoint(syncp, budget, errOut))
 					return false;
 				continue;
 			}
@@ -1455,7 +1697,7 @@ bool VplEncoder::Drain(std::vector<EncodedPacket> &outPackets, std::string *errO
 				SetFatal("Drain timed out on MFX_WRN_DEVICE_BUSY", errOut);
 				return false;
 			}
-			Sleep(1);
+			m_ops.sleepMs(1);
 			continue;
 		}
 		if (st == MFX_ERR_NOT_ENOUGH_BUFFER && syncp == nullptr) {
@@ -1471,133 +1713,225 @@ bool VplEncoder::Drain(std::vector<EncodedPacket> &outPackets, std::string *errO
 		return false;
 	}
 
-	// Sync all remaining in-flight tasks in FIFO order.
 	while (!m_inFlightOrder.empty()) {
 		if (!SyncSlotAndEnqueuePacket(m_inFlightOrder.front(), budget, errOut))
 			return false;
 	}
 
-	while (!m_pendingPackets.empty()) {
-		outPackets.push_back(std::move(m_pendingPackets.front()));
-		m_pendingPackets.pop_front();
+	try {
+		while (!m_pendingPackets.empty()) {
+			const size_t sz = m_pendingPackets.front().data.size();
+			outPackets.push_back(std::move(m_pendingPackets.front()));
+			m_pendingPackets.pop_front();
+			m_pendingBytes = (m_pendingBytes >= sz) ? (m_pendingBytes - sz) : 0;
+		}
+	} catch (const std::bad_alloc &) {
+		SetFatalNoAlloc("Out of memory moving drained packets", errOut);
+		return false;
 	}
 	return true;
 }
 
-void VplEncoder::Close()
+void VplEncoder::Close() noexcept
 {
-	if (m_session && m_encodeInitialized) {
-		if (!m_fatalError) {
-			// Normal OBS destroy path: perform a bounded internal flush (submitting NULL
-			// surface until MFX_ERR_MORE_DATA and syncing in-flight tasks, discarding bytes
-			// without emitting tail packets to OBS). Empirically verified on Intel VPL 2.15
-			// (UHD 770): closing without flushing buffered B-frame/reorder surfaces leaks
-			// +1 kernel handle per session, whereas flushing before MFXVideoENCODE_Close
-			// achieves exact +0 handles/session.
-			NoProgressBudget closeBudget(1000);
-			auto syncOldestInFlight = [&]() -> bool {
-				if (m_inFlightOrder.empty())
-					return true;
-				const size_t slotIdx = m_inFlightOrder.front();
-				TaskSlot &slot = m_slots[slotIdx];
-				while (slot.inFlight && slot.syncp && !closeBudget.IsExpired()) {
-					const uint32_t rem = closeBudget.RemainingMs();
-					mfxStatus st = MFXVideoCORE_SyncOperation(
-						m_session, slot.syncp, std::min<mfxU32>(rem, 100u));
-					if (st == MFX_WRN_IN_EXECUTION)
-						continue;
-					slot.syncp = nullptr;
-					slot.inFlight = false;
-					m_inFlightOrder.pop_front();
-					return (st == MFX_ERR_NONE);
-				}
-				return false;
-			};
+	m_lastCloseDiag = {};
+	try {
+		if (m_session && m_encodeInitialized) {
+			if (!m_fatalError) {
+				// Normal OBS destroy path: bounded internal NULL-surface flush (1000 ms)
+				// releasing internally buffered VPL reorder surfaces (discarding bytes,
+				// never emitting tail packets to OBS).
+				m_lastCloseDiag.normalFlushAttempted = true;
+				NoProgressBudget closeBudget(1000);
 
-			// Bounded NULL-surface flush so VPL releases all internally held reorder surfaces.
-			while (!closeBudget.IsExpired() && !m_slots.empty()) {
-				size_t idleIdx = m_slots.size();
-				for (size_t i = 0; i < m_slots.size(); ++i) {
-					if (!m_slots[i].inFlight) {
-						idleIdx = i;
+				auto syncOldestInFlight = [&]() noexcept -> bool {
+					if (m_inFlightOrder.empty())
+						return true;
+					const size_t slotIdx = m_inFlightOrder.front();
+					TaskSlot &slot = m_slots[slotIdx];
+					while (slot.inFlight && slot.syncp) {
+						const uint32_t rem = closeBudget.RemainingMs();
+						if (rem == 0) {
+							m_lastCloseDiag.flushTimedOut = true;
+							return false;
+						}
+						const mfxStatus st = m_ops.syncOp(
+							m_session, slot.syncp,
+							std::min<mfxU32>(rem, 100u));
+						if (st == MFX_WRN_IN_EXECUTION)
+							continue;
+						if (st == MFX_ERR_NONE) {
+							slot.syncp = nullptr;
+							slot.inFlight = false;
+							m_inFlightOrder.pop_front();
+							return true;
+						}
+						// B2: Preserve slot.inFlight on Sync failure until Close terminates session.
+						m_lastCloseDiag.flushStatus = st;
+						return false;
+					}
+					return true;
+				};
+
+				while (!m_slots.empty()) {
+					if (closeBudget.IsExpired()) {
+						m_lastCloseDiag.flushTimedOut = true;
 						break;
 					}
-				}
-				if (idleIdx == m_slots.size()) {
-					if (!syncOldestInFlight())
-						break;
-					continue;
-				}
-				TaskSlot &slot = m_slots[idleIdx];
-				slot.BindBitstream();
-				mfxSyncPoint syncp = nullptr;
-				mfxStatus st = MFXVideoENCODE_EncodeFrameAsync(
-					m_session, nullptr, nullptr, &slot.bs, &syncp);
-				if (st == MFX_ERR_NONE) {
-					if (syncp != nullptr) {
-						slot.syncp = syncp;
-						slot.inFlight = true;
-						m_inFlightOrder.push_back(idleIdx);
+					size_t idleIdx = m_slots.size();
+					for (size_t i = 0; i < m_slots.size(); ++i) {
+						if (!m_slots[i].inFlight) {
+							idleIdx = i;
+							break;
+						}
 					}
-					continue;
-				}
-				if (st == MFX_ERR_MORE_DATA) {
-					break;
-				}
-				if (st == MFX_WRN_DEVICE_BUSY) {
-					if (syncp != nullptr) {
-						slot.syncp = syncp;
-						slot.inFlight = true;
-						m_inFlightOrder.push_back(idleIdx);
-					}
-					if (!m_inFlightOrder.empty()) {
+					if (idleIdx == m_slots.size()) {
 						if (!syncOldestInFlight())
 							break;
-					} else {
-						Sleep(1);
+						continue;
 					}
-					continue;
+					TaskSlot &slot = m_slots[idleIdx];
+					slot.BindBitstream();
+					mfxSyncPoint syncp = nullptr;
+					const mfxStatus st = m_ops.encodeAsync(
+						m_session, nullptr, nullptr, &slot.bs, &syncp);
+					if (st == MFX_ERR_NONE) {
+						if (syncp == nullptr) {
+							m_lastCloseDiag.flushStatus =
+								MFX_ERR_UNDEFINED_BEHAVIOR;
+							break;
+						}
+						try {
+							m_inFlightOrder.push_back(idleIdx);
+						} catch (...) {
+							slot.syncp = syncp;
+							slot.inFlight = true;
+							m_lastCloseDiag.flushStatus =
+								MFX_ERR_MEMORY_ALLOC;
+							break;
+						}
+						slot.syncp = syncp;
+						slot.inFlight = true;
+						continue;
+					}
+					if (st == MFX_ERR_MORE_DATA) {
+						m_lastCloseDiag.reachedMoreData = true;
+						break;
+					}
+					if (st == MFX_WRN_DEVICE_BUSY) {
+						if (syncp != nullptr) {
+							// Match known slot or wait barrier without fabricating output.
+							bool matchedKnown = false;
+							for (size_t pos = 0; pos < m_inFlightOrder.size(); ++pos) {
+								if (m_slots[m_inFlightOrder[pos]].syncp == syncp) {
+									matchedKnown = true;
+									for (size_t k = 0; k <= pos; ++k) {
+										if (!syncOldestInFlight())
+											break;
+									}
+									break;
+								}
+							}
+							if (!matchedKnown) {
+								const uint32_t rem = closeBudget.RemainingMs();
+								if (rem == 0) {
+									m_lastCloseDiag.flushTimedOut = true;
+									break;
+								}
+								const mfxStatus bst = m_ops.syncOp(
+									m_session, syncp,
+									std::min<mfxU32>(rem, 100u));
+								if (bst < MFX_ERR_NONE) {
+									m_lastCloseDiag.flushStatus = bst;
+									break;
+								}
+							}
+							continue;
+						}
+						if (!m_inFlightOrder.empty()) {
+							if (!syncOldestInFlight())
+								break;
+						} else {
+							m_ops.sleepMs(1);
+						}
+						continue;
+					}
+					m_lastCloseDiag.flushStatus = st;
+					break;
 				}
-				break;
+
+				while (!m_inFlightOrder.empty()) {
+					if (!syncOldestInFlight())
+						break;
+				}
+
+				m_lastCloseDiag.unfinishedInFlight = m_inFlightOrder.size();
+				if (!m_lastCloseDiag.reachedMoreData ||
+				    m_lastCloseDiag.flushTimedOut ||
+				    m_lastCloseDiag.flushStatus != MFX_ERR_NONE ||
+				    m_lastCloseDiag.unfinishedInFlight > 0) {
+					char msg[256]{};
+					std::snprintf(
+						msg, sizeof(msg),
+						"Normal close flush incomplete: reachedMoreData=%d timedOut=%d status=%s(%d) unfinished=%zu",
+						m_lastCloseDiag.reachedMoreData ? 1 : 0,
+						m_lastCloseDiag.flushTimedOut ? 1 : 0,
+						MfxStatusToString(m_lastCloseDiag.flushStatus),
+						static_cast<int>(m_lastCloseDiag.flushStatus),
+						m_lastCloseDiag.unfinishedInFlight);
+					LogNoThrow(LogLevel::Warning, msg);
+				}
+			} else {
+				m_lastCloseDiag.unfinishedInFlight = m_inFlightOrder.size();
+				LogNoThrow(LogLevel::Warning,
+					   "Fast teardown on fatal state: skipping EOS flush and secondary wait");
 			}
 
-			// Sync any remaining in-flight tasks within the same bounded close budget.
-			while (!m_inFlightOrder.empty() && !closeBudget.IsExpired()) {
-				if (!syncOldestInFlight())
-					break;
+			m_lastCloseDiag.encodeCloseStatus = m_ops.encodeClose(m_session);
+			if (m_lastCloseDiag.encodeCloseStatus != MFX_ERR_NONE) {
+				char msg[160]{};
+				std::snprintf(
+					msg, sizeof(msg),
+					"MFXVideoENCODE_Close returned %s (%d)",
+					MfxStatusToString(m_lastCloseDiag.encodeCloseStatus),
+					static_cast<int>(m_lastCloseDiag.encodeCloseStatus));
+				LogNoThrow(LogLevel::Warning, msg);
 			}
-		} else {
-			// Fatal/timeout path: skip EOS flush and NEVER start a second 60s wait.
-			Log(LogLevel::Warning,
-			    "Fast teardown on fatal state: skipping EOS flush and secondary wait");
+			m_encodeInitialized = false;
 		}
 
-		MFXVideoENCODE_Close(m_session);
-		m_encodeInitialized = false;
-	}
+		if (m_session) {
+			m_lastCloseDiag.sessionCloseStatus = m_ops.sessionClose(m_session);
+			if (m_lastCloseDiag.sessionCloseStatus != MFX_ERR_NONE) {
+				char msg[160]{};
+				std::snprintf(
+					msg, sizeof(msg), "MFXClose returned %s (%d)",
+					MfxStatusToString(m_lastCloseDiag.sessionCloseStatus),
+					static_cast<int>(m_lastCloseDiag.sessionCloseStatus));
+				LogNoThrow(LogLevel::Error, msg);
+			}
+			m_session = nullptr;
+		}
+		if (m_sessionFromRuntime) {
+			VplRuntime::Instance().NotifySessionClosed();
+			m_sessionFromRuntime = false;
+		}
 
-	// Close session BEFORE releasing D3D11 device/context and bitstream buffers
-	// (respecting VPL Close lifecycle for driver-referenced memory).
-	if (m_session) {
-		MFXClose(m_session);
-		m_session = nullptr;
-	}
-	if (m_sessionCreated) {
-		VplRuntime::Instance().NotifySessionClosed();
-		m_sessionCreated = false;
-	}
+		m_inFlightOrder.clear();
+		m_pendingPackets.clear();
+		m_pendingBytes = 0;
+		m_slots.clear();
+		m_outputPacket = {};
+		m_vps.clear();
+		m_sps.clear();
+		m_pps.clear();
+		m_extraData.clear();
 
-	m_inFlightOrder.clear();
-	m_pendingPackets.clear();
-	m_slots.clear();
-	m_outputPacket = {};
-	m_vps.clear();
-	m_sps.clear();
-	m_pps.clear();
-	m_extraData.clear();
-
-	m_d3dContext.Reset();
-	m_d3dDevice.Reset();
+		m_d3dContext.Reset();
+		m_d3dDevice.Reset();
+	} catch (...) {
+		// Guaranteed non-throwing Close() / destructor boundary (B4).
+	}
 }
 
 } // namespace qsv_ma

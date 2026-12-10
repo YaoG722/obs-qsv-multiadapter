@@ -12,6 +12,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(BUILD_TESTS "Build standalone unit and hardware verification tests" ON)
+option(OBS_QSV_MA_BACKEND_ONLY "Build only core VPL library and standalone tests without OBS plugin DLL" OFF)
 
 # Pinned local defaults (override via -DOBS_SOURCE_DIR=..., -DOBS_LIB_DIR=..., -DVPL_SOURCE_DIR=...)
 set(OBS_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/_refs/obs-studio" CACHE PATH "Path to obs-studio 33.0.3 source tree")
@@ -57,8 +58,14 @@ target_link_libraries(qsv_ma_core PUBLIC
   advapi32
 )
 
-# OBS 33 plugin DLL
-if(EXISTS "${OBS_SOURCE_DIR}/libobs/obs-module.h" AND EXISTS "${OBS_LIB_DIR}/obs.lib")
+# OBS 33 plugin DLL (required by default; pass -DOBS_QSV_MA_BACKEND_ONLY=ON to build core/tests only)
+if(NOT OBS_QSV_MA_BACKEND_ONLY)
+  if(NOT EXISTS "${OBS_SOURCE_DIR}/libobs/obs-module.h" OR NOT EXISTS "${OBS_LIB_DIR}/obs.lib")
+    message(FATAL_ERROR
+      "OBS 33 headers ('${OBS_SOURCE_DIR}/libobs/obs-module.h') or obs.lib ('${OBS_LIB_DIR}/obs.lib') not found. "
+      "Pass -DOBS_SOURCE_DIR=... and -DOBS_LIB_DIR=..., or pass -DOBS_QSV_MA_BACKEND_ONLY=ON to build core/tests only.")
+  endif()
+
   file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated/obsconfig.h"
     "#pragma once\n"
     "#define OBS_RELEASE_CANDIDATE 0\n"
@@ -98,7 +105,7 @@ if(EXISTS "${OBS_SOURCE_DIR}/libobs/obs-module.h" AND EXISTS "${OBS_LIB_DIR}/obs
     COMMENT "Staging OBS 33 plugin package to ${PLUGIN_STAGE_DIR}"
   )
 else()
-  message(WARNING "OBS headers (${OBS_SOURCE_DIR}/libobs/obs-module.h) or obs.lib (${OBS_LIB_DIR}/obs.lib) not found; skipping obs-qsv-multiadapter DLL target.")
+  message(STATUS "OBS_QSV_MA_BACKEND_ONLY=ON: skipping obs-qsv-multiadapter.dll target.")
 endif()
 
 if(BUILD_TESTS)
@@ -114,5 +121,23 @@ if(BUILD_TESTS)
     add_executable(qsv_ma_hw_tests tests/hw_matrix_tests.cpp)
     target_compile_options(qsv_ma_hw_tests PRIVATE /W4 /EHsc /utf-8)
     target_link_libraries(qsv_ma_hw_tests PRIVATE qsv_ma_core psapi)
+  endif()
+
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/handle_diff_tool.cpp")
+    add_executable(qsv_ma_handle_diff tests/integration/handle_diff_tool.cpp)
+    target_compile_definitions(qsv_ma_handle_diff PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    target_compile_options(qsv_ma_handle_diff PRIVATE /W4 /EHsc /utf-8)
+    target_link_libraries(qsv_ma_handle_diff PRIVATE ntdll)
+  endif()
+
+  if(NOT OBS_QSV_MA_BACKEND_ONLY AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/obs_host_test.cpp")
+    add_executable(qsv_ma_obs_host_test tests/integration/obs_host_test.cpp)
+    target_include_directories(qsv_ma_obs_host_test PRIVATE
+      "${OBS_SOURCE_DIR}/libobs"
+      "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    )
+    target_compile_definitions(qsv_ma_obs_host_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+    target_compile_options(qsv_ma_obs_host_test PRIVATE /W4 /EHsc /utf-8)
+    target_link_libraries(qsv_ma_obs_host_test PRIVATE "${OBS_LIB_DIR}/obs.lib")
   endif()
 endif()

@@ -48,9 +48,9 @@ using LogCallback = std::function<void(LogLevel level, const std::string &messag
 struct ColorVuiParams {
 	uint16_t videoFormat = 5; // Unspecified
 	uint16_t videoFullRange = 0;
-	uint16_t colourPrimaries = 1;           // BT.709
-	uint16_t transferCharacteristics = 1;   // BT.709
-	uint16_t matrixCoefficients = 1;        // BT.709
+	uint16_t colourPrimaries = 1;         // BT.709
+	uint16_t transferCharacteristics = 1; // BT.709
+	uint16_t matrixCoefficients = 1;      // BT.709
 	uint16_t chromaSampleLocTop = 0;
 	uint16_t chromaSampleLocBottom = 0;
 };
@@ -114,9 +114,38 @@ struct NegotiatedInfo {
 	size_t initialSlotBytes = 0;
 };
 
+struct CloseDiagnostics {
+	bool normalFlushAttempted = false;
+	bool reachedMoreData = false;
+	bool flushTimedOut = false;
+	mfxStatus flushStatus = MFX_ERR_NONE;
+	size_t unfinishedInFlight = 0;
+	mfxStatus encodeCloseStatus = MFX_ERR_NONE;
+	mfxStatus sessionCloseStatus = MFX_ERR_NONE;
+};
+
+// Lightweight VPL API dispatch table (defaults to real Intel VPL functions; overridable in unit tests
+// to deterministically test BUSY, MORE_DATA, IN_EXECUTION, NOT_ENOUGH_BUFFER, timeout, and Close paths).
+struct VplOps {
+	std::function<mfxStatus(mfxSession, mfxFrameSurface1 **)> getSurface;
+	std::function<mfxStatus(mfxSession, mfxEncodeCtrl *, mfxFrameSurface1 *, mfxBitstream *,
+				mfxSyncPoint *)>
+		encodeAsync;
+	std::function<mfxStatus(mfxSession, mfxSyncPoint, mfxU32)> syncOp;
+	std::function<mfxStatus(mfxSession)> encodeClose;
+	std::function<mfxStatus(mfxSession)> sessionClose;
+	std::function<void(uint32_t)> sleepMs;
+
+	static VplOps Default();
+};
+
 // ---- Pure, unit-testable helper primitives ----
 
 constexpr size_t kMaxBitstreamBufferBytes = 256ULL * 1024ULL * 1024ULL;
+constexpr size_t kMaxPendingPacketBytes = 64ULL * 1024ULL * 1024ULL;
+
+// Validates NV12 dimensions (even width & height >= 16, aligned 16 fits mfxU16 without overflow).
+bool ValidateNv12Dimensions(uint32_t width, uint32_t height, std::string *errOut = nullptr);
 
 // OBS timestamp <-> 90 kHz VPL timestamp conversion (honors effective fpsNum/fpsDen including frame_rate_divisor).
 mfxU64 TsObsToMfx(int64_t obsTs, uint32_t fpsNum) noexcept;
@@ -188,12 +217,17 @@ const char *MfxStatusToString(mfxStatus st) noexcept;
 class VplEncoder {
 public:
 	explicit VplEncoder(LogCallback logger = nullptr);
-	~VplEncoder();
+	~VplEncoder() noexcept;
 
 	VplEncoder(const VplEncoder &) = delete;
 	VplEncoder &operator=(const VplEncoder &) = delete;
 
 	bool Init(const AdapterInfo &adapter, const EncoderConfig &config, std::string *errOut);
+
+	// Lightweight deterministic test initializer for unit-testing the async state machine
+	// (BUSY/MORE_DATA/IN_EXECUTION/NOT_ENOUGH_BUFFER/queue bounds/timeout/Close) without GPU hardware.
+	bool InitForUnitTest(const EncoderConfig &config, uint32_t asyncDepth,
+			     size_t initialSlotBytes, VplOps ops, std::string *errOut = nullptr);
 
 	// Steady-state OBS encode contract:
 	// - Always ingests `frame` or fails cleanly (returns false).
@@ -206,10 +240,10 @@ public:
 	// Standalone backend EOS drain (for unit/backend verification ONLY — NOT called for OBS destroy packet delivery).
 	bool Drain(std::vector<EncodedPacket> &outPackets, std::string *errOut);
 
-	// Explicit resource cleanup (also invoked automatically by RAII destructor).
-	// Normal close performs bounded best-effort wait for in-flight tasks -> ENCODE_Close -> MFXClose -> D3D11 release.
-	// Fatal close (m_fatalError == true) skips EOS drain and skips any second 60s wait.
-	void Close();
+	// Explicit non-throwing resource cleanup (also invoked automatically by RAII destructor).
+	// Normal close performs bounded internal flush (1000 ms) -> ENCODE_Close -> MFXClose -> D3D11 release.
+	// Fatal close (m_fatalError == true) skips flush and skips any second 60s wait.
+	void Close() noexcept;
 
 	const std::vector<uint8_t> &ExtraData() const noexcept { return m_extraData; }
 	const std::vector<uint8_t> &CachedVps() const noexcept { return m_vps; }
@@ -217,8 +251,11 @@ public:
 	const std::vector<uint8_t> &CachedPps() const noexcept { return m_pps; }
 	const NegotiatedInfo &Negotiated() const noexcept { return m_negotiated; }
 	const AdapterInfo &Adapter() const noexcept { return m_adapter; }
+	const CloseDiagnostics &LastCloseDiagnostics() const noexcept { return m_lastCloseDiag; }
 	bool HasFatalError() const noexcept { return m_fatalError; }
 	const std::string &LastError() const noexcept { return m_lastError; }
+	size_t MaxPendingPackets() const noexcept { return m_maxPendingPackets; }
+	size_t PendingPacketCount() const noexcept { return m_pendingPackets.size(); }
 
 	// Test helper: mark fatal error state to verify fast teardown path.
 	void SimulateFatalStateForTest(const std::string &reason);
@@ -240,7 +277,8 @@ private:
 		}
 	};
 
-	void Log(LogLevel level, const std::string &msg) const;
+	void Log(LogLevel level, const std::string &msg) const noexcept;
+	void LogNoThrow(LogLevel level, const char *msg) const noexcept;
 	bool CreateAndVerifyD3D11(const AdapterInfo &adapter, std::string *errOut);
 	bool CreateAndVerifySession(const AdapterInfo &adapter, std::string *errOut);
 	bool NegotiateAndInitEncoder(const EncoderConfig &config, std::string *errOut);
@@ -248,21 +286,23 @@ private:
 	bool AllocateTaskPool(size_t initialSlotBytes, uint32_t poolSize, std::string *errOut);
 
 	bool SyncSlotAndEnqueuePacket(size_t slotIdx, NoProgressBudget &budget, std::string *errOut);
-	bool SyncExternalSyncPoint(mfxSyncPoint syncp, size_t slotIdx, NoProgressBudget &budget,
-				   std::string *errOut);
+	bool HandleBusySyncPoint(mfxSyncPoint syncp, NoProgressBudget &budget, std::string *errOut);
 	bool GrowIdleSlotBuffer(TaskSlot &slot, std::string *errOut);
-	bool PopPendingToOutput(EncodedPacket **outPacket, bool *receivedPacket);
-	void SetFatal(const std::string &reason, std::string *errOut);
+	bool PopPendingToOutput(EncodedPacket **outPacket, bool *receivedPacket) noexcept;
+	void SetFatal(const std::string &reason, std::string *errOut) noexcept;
+	void SetFatalNoAlloc(const char *reason, std::string *errOut) noexcept;
 
 	LogCallback m_logger;
+	VplOps m_ops;
 	AdapterInfo m_adapter{};
 	EncoderConfig m_config{};
 	NegotiatedInfo m_negotiated{};
+	CloseDiagnostics m_lastCloseDiag{};
 
 	Microsoft::WRL::ComPtr<ID3D11Device> m_d3dDevice;
 	Microsoft::WRL::ComPtr<ID3D11DeviceContext> m_d3dContext;
 	mfxSession m_session = nullptr;
-	bool m_sessionCreated = false;
+	bool m_sessionFromRuntime = false;
 	bool m_encodeInitialized = false;
 	bool m_fatalError = false;
 	std::string m_lastError;
@@ -275,6 +315,8 @@ private:
 	std::vector<TaskSlot> m_slots;
 	std::deque<size_t> m_inFlightOrder;
 	std::deque<EncodedPacket> m_pendingPackets;
+	size_t m_pendingBytes = 0;
+	size_t m_maxPendingPackets = 12;
 	EncodedPacket m_outputPacket{};
 };
 
