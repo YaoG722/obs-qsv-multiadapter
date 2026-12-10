@@ -2,7 +2,7 @@
 
 > **编制日期**：2026-12-10（UTC+8）  
 > **阶段定位**：前期架构探索结论（历史快照）；明确区分 **[实证结论]**、**[工程推论]** 与 **[待验证假设]**。  
-> **规范更新说明**：本文保留早期探索阶段的路线对比与原始假设；其中关于句柄泄漏归因、v1/P1.5 功能范围、持久化设备标识、参数默认值及超时/销毁契约等结论，已由后续补充实验（见 `03-experiments-and-findings.md`）与正式 OpenSpec 设计（`openspec/changes/p1-hevc-multiadapter-encoder/`）更新并取代，请以 `openspec/` 中的正式规范为准。
+> **规范更新说明**：本文保留早期探索阶段的路线对比与原始假设；其中关于句柄泄漏归因、v1/P1.5 功能范围、持久化设备标识、参数默认值及超时/销毁契约等结论，已由后续补充实验（见 `03-experiments-and-findings.md`）与正式 OpenSpec 设计（[`openspec/changes/archive/2026-12-11-p1-hevc-multiadapter-encoder/`](../../openspec/changes/archive/2026-12-11-p1-hevc-multiadapter-encoder/) 和 `openspec/specs/`）更新并取代，请以正式规范与 `05-p1-verification-report.md` 为准。本文中的早期行数、吞吐和传输测量是历史数据，不构成当前跨版本或真实游戏性能结论。
 
 ---
 
