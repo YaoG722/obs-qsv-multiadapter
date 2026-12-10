@@ -159,11 +159,86 @@ bool LoadModuleDirect(const char *binPath, const char *dataPath)
 	return obs_init_module(mod);
 }
 
+int RunPureLibobsAttribution(int cycles)
+{
+	std::cout << "=== Pure libobs Upstream Handle Attribution (obs-x264 + obs-ffmpeg ONLY, ZERO obs-websocket, ZERO our plugin) ===\n";
+	TEST_CHECK(obs_startup("en-US", nullptr, nullptr), "obs_startup failed");
+	TEST_CHECK(ResetObsVideo(1920, 1080, 60, 1, VIDEO_FORMAT_NV12, VIDEO_CS_709),
+		   "obs_reset_video 1080p60 failed");
+	struct obs_audio_info oai{};
+	oai.samples_per_sec = 48000;
+	oai.speakers = SPEAKERS_STEREO;
+	TEST_CHECK(obs_reset_audio(&oai), "obs_reset_audio failed");
+
+	TEST_CHECK(LoadModuleDirect("../../core/obs-x264/obs-x264.dll",
+				    "../../core/obs-x264/data"),
+		   "Failed to load obs-x264.dll");
+	TEST_CHECK(LoadModuleDirect("../../core/obs-ffmpeg/obs-ffmpeg.dll",
+				    "../../core/obs-ffmpeg/data"),
+		   "Failed to load obs-ffmpeg.dll");
+	obs_post_load_modules();
+
+	obs_data_t *encS = obs_data_create();
+	obs_data_set_string(encS, "rate_control", "CBR");
+	obs_data_set_int(encS, "bitrate", 5000);
+	obs_encoder_t *vEnc = obs_video_encoder_create("obs_x264", "pure_x264", encS, nullptr);
+	obs_encoder_set_video(vEnc, obs_get_video());
+	obs_encoder_t *aEnc = obs_audio_encoder_create("ffmpeg_aac", "pure_aac", nullptr, 0, nullptr);
+	obs_encoder_set_audio(aEnc, obs_get_audio());
+
+	obs_data_t *outS = obs_data_create();
+	obs_data_set_string(outS, "directory", ".");
+	obs_data_set_string(outS, "format", "Replay");
+	obs_data_set_string(outS, "extension", "mp4");
+	obs_data_set_int(outS, "max_time_sec", 15);
+	obs_data_set_int(outS, "max_size_mb", 128);
+	obs_output_t *rb = obs_output_create("replay_buffer", "pure_rb", outS, nullptr);
+	obs_output_set_video_encoder(rb, vEnc);
+	obs_output_set_audio_encoder(rb, aEnc, 0);
+
+	DWORD hWarm = 0, hEnd = 0;
+	for (int c = 1; c <= cycles; ++c) {
+		TEST_CHECK(obs_output_start(rb), "replay_buffer start failed");
+		for (int i = 0; i < 60 && !obs_output_active(rb); ++i)
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		std::this_thread::sleep_for(std::chrono::milliseconds(250));
+		obs_output_stop(rb);
+		for (int i = 0; i < 60 && obs_output_active(rb); ++i)
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		DWORD h = 0;
+		GetProcessHandleCount(GetCurrentProcess(), &h);
+		std::cout << "  cycle=" << c << " handles=" << h << "\n";
+		if (c == 5)
+			hWarm = h;
+		if (c == cycles)
+			hEnd = h;
+	}
+	std::cout << "  [PURE LIBOBS SUMMARY] c5=" << hWarm << " -> c" << cycles << "=" << hEnd
+		  << " (delta=" << (static_cast<int>(hEnd) - static_cast<int>(hWarm)) << " over "
+		  << (cycles - 5) << " cycles)\n";
+
+	obs_output_release(rb);
+	obs_encoder_release(vEnc);
+	obs_encoder_release(aEnc);
+	obs_data_release(encS);
+	obs_data_release(outS);
+	obs_shutdown();
+	return g_failures == 0 ? 0 : 1;
+}
+
 } // namespace
 
-int main()
+int main(int argc, char **argv)
 {
 	base_set_log_handler(ObsLogHandler, nullptr);
+
+	if (argc >= 2 && std::strcmp(argv[1], "--pure-libobs-attribution") == 0) {
+		int cycles = (argc >= 3) ? std::atoi(argv[2]) : 15;
+		if (cycles < 6)
+			cycles = 6;
+		return RunPureLibobsAttribution(cycles);
+	}
 
 	TEST_CHECK(obs_startup("zh-CN", nullptr, nullptr), "obs_startup failed");
 	TEST_CHECK(ResetObsVideo(2560, 1440, 60, 1, VIDEO_FORMAT_NV12, VIDEO_CS_709),

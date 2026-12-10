@@ -586,12 +586,182 @@ void TestAsyncErrorRejectionsAndUnknownBusyTimeout()
 	}
 }
 
+void TestNv12AlignedEdgePadding()
+{
+	// Non-16-aligned 20x10 frame padded to 32x16 inside pitch=40 buffer.
+	const uint32_t cropW = 20, cropH = 10, alignedW = 32, alignedH = 16, pitch = 40;
+	std::vector<uint8_t> srcY(cropW * cropH, 0);
+	std::vector<uint8_t> srcUV(cropW * (cropH / 2), 0);
+	for (uint32_t y = 0; y < cropH; ++y) {
+		for (uint32_t x = 0; x < cropW; ++x)
+			srcY[y * cropW + x] = static_cast<uint8_t>(10 + y * 5 + (x == cropW - 1 ? 99 : 0));
+	}
+	for (uint32_t y = 0; y < cropH / 2; ++y) {
+		for (uint32_t x = 0; x < cropW; x += 2) {
+			srcUV[y * cropW + x] = static_cast<uint8_t>(100 + y);
+			srcUV[y * cropW + x + 1] = static_cast<uint8_t>(200 + y);
+		}
+		srcUV[y * cropW + cropW - 2] = static_cast<uint8_t>(50 + y);
+		srcUV[y * cropW + cropW - 1] = static_cast<uint8_t>(60 + y);
+	}
+
+	std::vector<uint8_t> dstY(pitch * alignedH, 0xCC);
+	std::vector<uint8_t> dstUV(pitch * (alignedH / 2), 0xCC);
+	RawNv12Frame f{srcY.data(), cropW, srcUV.data(), cropW, 0};
+	CopyNv12WithAlignedEdgePadding(f, dstY.data(), dstUV.data(), pitch, cropW, cropH, alignedW,
+				       alignedH);
+
+	// Right edge [cropW..alignedW) replicated from column cropW-1; beyond alignedW untouched (0xCC).
+	for (uint32_t y = 0; y < cropH; ++y) {
+		const uint8_t expectedRight = srcY[y * cropW + (cropW - 1)];
+		for (uint32_t x = cropW; x < alignedW; ++x)
+			CHECK(dstY[y * pitch + x] == expectedRight, "Y right-edge padding mismatch");
+		for (uint32_t x = alignedW; x < pitch; ++x)
+			CHECK(dstY[y * pitch + x] == 0xCC, "Must not overwrite beyond alignedW");
+	}
+	// Bottom edge [cropH..alignedH) replicated from row cropH-1 (including right-edge padded cols).
+	for (uint32_t y = cropH; y < alignedH; ++y) {
+		for (uint32_t x = 0; x < alignedW; ++x)
+			CHECK(dstY[y * pitch + x] == dstY[(cropH - 1) * pitch + x],
+			      "Y bottom-edge padding mismatch");
+	}
+	// UV right edge replicates last (U,V) pair; bottom rows replicate last active UV row.
+	for (uint32_t y = 0; y < cropH / 2; ++y) {
+		for (uint32_t x = cropW; x < alignedW; x += 2) {
+			CHECK(dstUV[y * pitch + x] == static_cast<uint8_t>(50 + y),
+			      "U right-edge padding mismatch");
+			CHECK(dstUV[y * pitch + x + 1] == static_cast<uint8_t>(60 + y),
+			      "V right-edge padding mismatch");
+		}
+		for (uint32_t x = alignedW; x < pitch; ++x)
+			CHECK(dstUV[y * pitch + x] == 0xCC, "UV must not overwrite beyond alignedW");
+	}
+	for (uint32_t y = cropH / 2; y < alignedH / 2; ++y) {
+		for (uint32_t x = 0; x < alignedW; ++x)
+			CHECK(dstUV[y * pitch + x] == dstUV[(cropH / 2 - 1) * pitch + x],
+			      "UV bottom-edge padding mismatch");
+	}
+}
+
+void TestCloseAbortsImmediatelyOnSyncFatalAndCallbackFatal()
+{
+	EncoderConfig cfg{};
+	cfg.width = 64;
+	cfg.height = 16;
+	cfg.fpsNum = 60;
+	cfg.fpsDen = 1;
+	cfg.noProgressTimeoutMs = 200;
+
+	FakeSurfacePool fakeSurf(cfg.width, cfg.height);
+	std::vector<uint8_t> yIn(cfg.width * cfg.height, 33), uvIn(cfg.width * (cfg.height / 2), 44);
+	RawNv12Frame f{yIn.data(), cfg.width, uvIn.data(), cfg.width, 0};
+
+	// Case 1: Close() BUSY with known syncp where syncOldestInFlight returns MFX_ERR_DEVICE_FAILED.
+	// Must abort flush immediately (no extra NULL submit, no trailing sync loop calls).
+	{
+		const mfxSyncPoint sp1 = reinterpret_cast<mfxSyncPoint>(static_cast<uintptr_t>(0x301));
+		const mfxSyncPoint sp2 = reinterpret_cast<mfxSyncPoint>(static_cast<uintptr_t>(0x302));
+		int submitCount = 0;
+		int nullSubmits = 0;
+		int syncCalls = 0;
+		int encodeCloseCalls = 0;
+		int sessionCloseCalls = 0;
+
+		VplOps ops{};
+		ops.getSurface = [&](mfxSession, mfxFrameSurface1 **out) {
+			*out = &fakeSurf.surf;
+			return MFX_ERR_NONE;
+		};
+		ops.encodeAsync = [&](mfxSession, mfxEncodeCtrl *, mfxFrameSurface1 *surf,
+				      mfxBitstream *bs, mfxSyncPoint *sp) {
+			if (surf != nullptr) {
+				++submitCount;
+				bs->DataLength = 8;
+				bs->DataOffset = 0;
+				bs->TimeStamp = 0;
+				bs->DecodeTimeStamp = 0;
+				*sp = (submitCount == 1) ? sp1 : sp2;
+				return MFX_ERR_NONE;
+			}
+			++nullSubmits;
+			// Return BUSY referencing known second slot sp2.
+			*sp = sp2;
+			return MFX_WRN_DEVICE_BUSY;
+		};
+		ops.syncOp = [&](mfxSession, mfxSyncPoint, mfxU32) {
+			++syncCalls;
+			return MFX_ERR_DEVICE_FAILED;
+		};
+		ops.encodeClose = [&](mfxSession) {
+			++encodeCloseCalls;
+			return MFX_ERR_NONE;
+		};
+		ops.sessionClose = [&](mfxSession) {
+			++sessionCloseCalls;
+			return MFX_ERR_NONE;
+		};
+
+		VplEncoder enc;
+		std::string err;
+		CHECK(enc.InitForUnitTest(cfg, 4, 1024, ops, &err), "InitForUnitTest failed");
+		EncodedPacket *pkt = nullptr;
+		bool got = false;
+		CHECK(enc.EncodeFrame(f, &pkt, &got, &err) && !got, "Frame 0 enqueue");
+		f.obsPts = 1;
+		CHECK(enc.EncodeFrame(f, &pkt, &got, &err) && !got, "Frame 1 enqueue");
+
+		enc.Close();
+		const auto &diag = enc.LastCloseDiagnostics();
+		CHECK(diag.normalFlushAttempted, "Normal close should attempt flush");
+		CHECK(!diag.reachedMoreData, "Aborted flush must not report reachedMoreData");
+		CHECK(diag.flushStatus == MFX_ERR_DEVICE_FAILED, "Must record DEVICE_FAILED status");
+		CHECK(diag.unfinishedInFlight == 2, "In-flight slots must stay preserved until Close");
+		CHECK(nullSubmits == 1, "Must NOT submit another NULL frame after BUSY sync fatal");
+		CHECK(syncCalls == 1, "Must NOT enter trailing sync loop after flush sync fatal");
+		CHECK(encodeCloseCalls == 1 && sessionCloseCalls == 1,
+		      "Must proceed directly to ENCODE_Close and MFXClose");
+	}
+
+	// Case 2: MarkFatalFromCallback marks fatal so Close skips normal flush completely.
+	{
+		int nullSubmits = 0;
+		VplOps ops{};
+		ops.getSurface = [&](mfxSession, mfxFrameSurface1 **out) {
+			*out = &fakeSurf.surf;
+			return MFX_ERR_NONE;
+		};
+		ops.encodeAsync = [&](mfxSession, mfxEncodeCtrl *, mfxFrameSurface1 *surf,
+				      mfxBitstream *, mfxSyncPoint *sp) {
+			if (!surf)
+				++nullSubmits;
+			*sp = reinterpret_cast<mfxSyncPoint>(static_cast<uintptr_t>(0x303));
+			return MFX_ERR_NONE;
+		};
+		ops.syncOp = [](mfxSession, mfxSyncPoint, mfxU32) { return MFX_ERR_NONE; };
+		ops.encodeClose = [](mfxSession) { return MFX_ERR_NONE; };
+		ops.sessionClose = [](mfxSession) { return MFX_ERR_NONE; };
+
+		VplEncoder enc;
+		std::string err;
+		CHECK(enc.InitForUnitTest(cfg, 4, 1024, ops, &err), "InitForUnitTest failed");
+		EncodedPacket *pkt = nullptr;
+		bool got = false;
+		CHECK(enc.EncodeFrame(f, &pkt, &got, &err), "Enqueue frame");
+		enc.MarkFatalFromCallback("Simulated callback exception");
+		CHECK(enc.HasFatalError(), "MarkFatalFromCallback must mark fatal");
+		enc.Close();
+		CHECK(!enc.LastCloseDiagnostics().normalFlushAttempted && nullSubmits == 0,
+		      "Close after MarkFatalFromCallback must skip normal flush");
+	}
+}
+
 } // namespace
 
 int main()
 {
 	TestPersistentKeyFormatAndParse();
 	TestValidateNv12Dimensions();
+	TestNv12AlignedEdgePadding();
 	TestThreeTierAdapterResolution();
 	TestInitialDefaultPreselection();
 	TestTimestampsNonIntegerAndDivisor();
@@ -600,6 +770,7 @@ int main()
 	TestNoProgressBudget();
 	TestAsyncBusyKnownAndUnknownSyncPointsAndInExecution();
 	TestAsyncErrorRejectionsAndUnknownBusyTimeout();
+	TestCloseAbortsImmediatelyOnSyncFatalAndCallbackFatal();
 
 	if (g_failures == 0) {
 		std::cout << "[PASS] All unit tests passed.\n";

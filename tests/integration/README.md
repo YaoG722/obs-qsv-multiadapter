@@ -9,7 +9,7 @@ Reproducible local verification harnesses for `obs-qsv-multiadapter` on Windows 
    - `qsv_ma_unit_tests.exe`
    - `qsv_ma_hw_tests.exe`
    - `qsv_ma_handle_diff.exe` (read-only per-PID kernel handle type inspector)
-   - `qsv_ma_obs_host_test.exe` (real `libobs` 33.0.3 host integration test)
+   - `qsv_ma_obs_host_test.exe` (real `libobs` 33.0.3 host integration & pure `libobs` attribution harness)
 2. Extract official `OBS-Studio-33.0.3-Windows-x64.zip` into:
    - `_sandbox/obs-clean/` (pristine official OBS, `portable_mode.txt`, **no** `obs-qsv-multiadapter.dll` or third-party plugins)
    - `_sandbox/obs-portable/` (copy with `_sandbox/build/package/obs-qsv-multiadapter/` deployed under `_sandbox/obs-portable/plugins/obs-qsv-multiadapter/`)
@@ -21,27 +21,39 @@ Reproducible local verification harnesses for `obs-qsv-multiadapter` on Windows 
 ```powershell
 .\_sandbox\build\qsv_ma_unit_tests.exe
 ```
-Exit code `0` = PASS. Covers persistent key parsing, NV12 dimension validation, 3-tier adapter resolution, LUID deduplication without capability fabrication, non-integer/divisor 90 kHz timestamps, buffer growth, per-NAL AUD-safe IDR header injection, no-progress budget, and deterministic async state-machine paths (`BUSY` known oldest/non-oldest/unknown `syncp`, `MORE_DATA`, `IN_EXECUTION`, `NOT_ENOUGH_BUFFER`, null `syncp` / zero-length rejection, timeout & fatal close).
+Exit code `0` = PASS. Covers persistent key parsing, NV12 dimension validation & non-16-aligned crop-edge padding, 3-tier adapter resolution, LUID deduplication without capability OR-merging, non-integer/divisor 90 kHz timestamps, buffer growth, per-NAL AUD-safe IDR header injection, no-progress budget, and deterministic async/Close state-machine paths (`BUSY` known/unknown `syncp`, `MORE_DATA`, `IN_EXECUTION`, `NOT_ENOUGH_BUFFER`, null `syncp` / zero-length rejection, immediate abort of `Close()` flush after sync fatal, and `MarkFatalFromCallback` fast teardown).
 
-### 2. Dual-GPU Backend Hardware Matrix + NO-DRAIN / Partial-Init Soaks
+### 2. Dual-GPU Backend Hardware Matrix + Extended B580 Memory Soak
 ```powershell
 .\_sandbox\build\qsv_ma_hw_tests.exe _sandbox\test-out\hw-matrix
+.\_sandbox\build\qsv_ma_hw_tests.exe --b580-mem-soak 80
 ```
-Covers physical dual-GPU discovery, 25-cycle real-frame `WITH-DRAIN` and `NO-DRAIN` (OBS destroy path) soaks on both UHD 770 and Arc B580 (including CBR+LA fallback), 20-cycle partial-Init cleanup, all 4 RCs, `LowPower=Auto/On/Off`, `bframes=0/2/3`, `latency=ultra-low/low/normal`, `59.94 fps` + `1600x900`, 3+ GOP `repeat_headers` + standalone 2nd/3rd IDR tails, and fatal fast teardown + restart. Independently software-decode every dumped `.h265` with `ffmpeg -v error -xerror -f hevc -i <file> -f null -`.
+- Default mode covers physical dual-GPU discovery, 25-cycle real-frame `WITH-DRAIN` and `NO-DRAIN` (OBS destroy path) soaks on both UHD 770 and Arc B580 (including CBR+LA fallback), 20-cycle partial-Init cleanup, all 4 RCs, `LowPower=Auto/On/Off`, `bframes=0/2/3`, `latency=ultra-low/low/normal`, `59.94 fps` + `1600x900`, 3+ GOP `repeat_headers` + standalone 2nd/3rd IDR tails, and simulated fatal fast teardown + restart. Independently software-decode every dumped `.h265` with `ffmpeg -v error -xerror -f hevc -i <file> -f null -`.
+- `--b580-mem-soak 80` runs a dedicated standalone 80-cycle Arc B580 ICQ `NO-DRAIN` soak with equal `+5s`/`+15s` idle rest at warmup (`c5`) and end (`c80`) plus intermediate samples every 10 cycles.
 
-### 3. Real `libobs` 33.0.3 Host Coexistence & Contract Suite
-Run from `_sandbox/obs-portable/bin/64bit/` (copying `qsv_ma_obs_host_test.exe` temporarily next to `obs.dll` so `libobs` resolves `../../data/libobs`):
-- First-run `adapter_id` materialization & unavailable saved key UI preservation + hard fail
-- Same-process concurrent `obs_qsv11_hevc` + `obs_qsv_ma_hevc` dual-encode & tail comparison
-- Shared-encoder concurrency (2 outputs sharing 1 encoder)
-- Real `obs_encoder_set_frame_rate_divisor(enc, 2)` verification
-- Real `libobs` VBR & CQP smoke
-- 8-bit SDR `BGRA -> NV12` conversion & `P010`/HDR `PQ` rejection
+### 3. Real `libobs` 33.0.3 Host Coexistence & Pure `libobs` Attribution
+Run from `_sandbox/obs-portable/bin/64bit/` (or `_sandbox/obs-clean/bin/64bit/` for pure `libobs`, copying `qsv_ma_obs_host_test.exe` temporarily next to `obs.dll` and deleting the copy afterward):
+```powershell
+.\qsv_ma_obs_host_test.exe
+.\qsv_ma_obs_host_test.exe --pure-libobs-attribution 15
+```
+- Default mode verifies first-run `adapter_id` materialization & unavailable key preservation, same-process concurrent `obs_qsv11_hevc` + `obs_qsv_ma_hevc`, shared-encoder concurrency, real `obs_encoder_set_frame_rate_divisor(enc, 2)`, VBR/CQP smoke, and `BGRA -> NV12` / `P010` + HDR `PQ` rejection.
+- `--pure-libobs-attribution 15` loads **only** `obs-x264.dll` and `obs-ffmpeg.dll` (zero `obs-websocket`, zero Qt, zero `obs-qsv-multiadapter`) and executes 15 official `replay_buffer` Start/Stop cycles to reproduce the upstream OBS `33.0.3` `libobs/obs-output.c` `+2 handles/cycle` baseline independently.
 
-### 4. Portable OBS 33.0.3 End-to-End & Clean-Room 52-Cycle Handle Attribution
+### 4. Isolated Portable OBS 33.0.3 End-to-End & Clean-Room Attribution Runner
+`tests/integration/run_portable_obs_suite.py` enforces strict sandbox isolation at runtime:
+- Rejects any `obs_root` / `out_dir` outside `<repo>/_sandbox/` (and requires `portable_mode.txt` on `obs_root`).
+- Refuses to delete any existing non-empty `out_dir` lacking our dedicated `.qsv_ma_test_out_dir` marker.
+- Uses a dynamically allocated free localhost port + ephemeral random `obs-websocket` v5 password (`auth_required=true`), verifies the connected instance matches the isolated `P1Auto` profile, and disables `obs-websocket` server on teardown.
+- Uses bounded timeouts for all status/file waits and fails explicitly if process/handle sampling fails.
+
 ```powershell
 python tests\integration\run_portable_obs_suite.py --mode e2e
 python tests\integration\run_portable_obs_suite.py --mode b1-soak50 --cycles 52
+python tests\integration\run_portable_obs_suite.py --mode qsv11-normal --cycles 8
+python tests\integration\run_portable_obs_suite.py --mode clean-manual-gui --cycles 7
 ```
-- `--mode e2e` verifies Hybrid MP4 Recording (`mp4_output`), 4-track Replay Buffer (`replay_buffer`), shared-encoder concurrency, 15s sustained 1440p60 load (`outputSkippedFrames == 0`), and clean OBS exit (`0`), decoding every `.mp4` with `ffprobe` + `ffmpeg -xerror`.
-- `--mode b1-soak50` runs identical 52-cycle Replay Buffer start/stop & periodic save-restart loops on pristine `_sandbox/obs-clean/` (`obs_x264`, zero plugin) vs `_sandbox/obs-portable/` (`obs_qsv_ma_hevc` UHD 770), writing per-cycle CSVs and per-object-type handle diffs (`qsv_ma_handle_diff.exe`, read-only) plus `+5s`/`+15s` idle snapshots, asserting plugin incremental handle growth `<= 0.20/cycle` (measured `~0.00/cycle`).
+- `--mode e2e`: Hybrid MP4 Recording, 4-track Replay Buffer, shared-encoder concurrency, 15s static-source 1440p60 smoke (`outputSkippedFrames == 0`), and `ffprobe`/`ffmpeg -xerror` verification.
+- `--mode b1-soak50`: Clean-room 52-cycle comparison between pristine `_sandbox/obs-clean/` (`obs_x264`, zero plugin) and `_sandbox/obs-portable/` (`obs_qsv_ma_hevc` UHD 770) with per-cycle CSVs, per-object-type handle diffs, and primary acceptance checked after equal `+15s` rest.
+- `--mode qsv11-normal`: Normal-interval check (`2.5s` active + `2.0s` stop rest + `+15s` final rest) on pristine `_sandbox/obs-clean/` using official `obs_qsv11_hevc`.
+- `--mode clean-manual-gui`: Launches pristine `_sandbox/obs-clean/` with `obs-websocket` explicitly **disabled** (`server_enabled=false`), zero plugins/scripts, and samples per-object-type handles across manual native GUI Replay Buffer clicks.

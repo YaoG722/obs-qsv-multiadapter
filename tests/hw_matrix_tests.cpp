@@ -325,9 +325,17 @@ void RunDirectCloseSoak(const std::string &label, const AdapterInfo &adapter,
 int main(int argc, char **argv)
 {
 	std::filesystem::path dumpDir = "_sandbox/test-out/hw-matrix";
-	if (argc > 1)
+	bool b580MemSoakOnly = false;
+	int b580MemSoakCycles = 80;
+	if (argc > 1 && std::string(argv[1]) == "--b580-mem-soak") {
+		b580MemSoakOnly = true;
+		if (argc > 2)
+			b580MemSoakCycles = std::max(20, std::atoi(argv[2]));
+	} else if (argc > 1) {
 		dumpDir = argv[1];
-	std::filesystem::create_directories(dumpDir);
+	}
+	if (!b580MemSoakOnly)
+		std::filesystem::create_directories(dumpDir);
 
 	// ---- Task 2.3: Adapter Discovery Smoke Test ----
 	std::string err;
@@ -355,6 +363,92 @@ int main(int argc, char **argv)
 	if (!uhd || !b580) {
 		VplRuntime::Instance().Shutdown();
 		return 1;
+	}
+
+	if (b580MemSoakOnly) {
+		std::cout << "\n=== Focused Arc B580 ICQ NO-DRAIN Extended Memory Soak ("
+			  << b580MemSoakCycles
+			  << " cycles, equal +5s/+15s rest at c5 and end) ===\n";
+		EncoderConfig cfg{};
+		cfg.width = 1920;
+		cfg.height = 1080;
+		cfg.fpsNum = 60;
+		cfg.fpsDen = 1;
+		cfg.rateControl = RateControlMode::ICQ;
+		cfg.icqQuality = 28;
+		cfg.keyintSec = 2;
+		cfg.bframes = 2;
+		cfg.lowPower = LowPowerMode::Auto;
+
+		std::vector<uint8_t> yBuf, uvBuf;
+		FillSyntheticNv12(yBuf, uvBuf, cfg.width, cfg.height, cfg.width, cfg.width, 0);
+
+		ProcessMetrics mWarm0{}, mWarm5{}, mWarm15{};
+		ProcessMetrics mEnd0{}, mEnd5{}, mEnd15{};
+		for (int c = 1; c <= b580MemSoakCycles; ++c) {
+			VplEncoder enc;
+			HW_CHECK(enc.Init(*b580, cfg, &err),
+				 "B580 mem soak Init failed c" + std::to_string(c) + ": " + err);
+			for (uint32_t f = 0; f < 15; ++f) {
+				RawNv12Frame rf{yBuf.data(), cfg.width, uvBuf.data(), cfg.width,
+						static_cast<int64_t>(f)};
+				EncodedPacket *outP = nullptr;
+				bool got = false;
+				HW_CHECK(enc.EncodeFrame(rf, &outP, &got, &err),
+					 "B580 mem soak EncodeFrame failed: " + err);
+			}
+			// NO-DRAIN (OBS destroy path)
+			enc.Close();
+			const auto diag = enc.LastCloseDiagnostics();
+			HW_CHECK(diag.reachedMoreData && diag.unfinishedInFlight == 0 &&
+					 diag.encodeCloseStatus == MFX_ERR_NONE &&
+					 diag.sessionCloseStatus == MFX_ERR_NONE,
+				 "B580 mem soak Close diagnostics incomplete");
+
+			if (c == 5) {
+				Sleep(50);
+				mWarm0 = SampleMetrics();
+				Sleep(5000);
+				mWarm5 = SampleMetrics();
+				Sleep(10000);
+				mWarm15 = SampleMetrics();
+				std::cout << "  [SAMPLE] c5   | immediate: h=" << mWarm0.handles
+					  << " mem=" << mWarm0.privateBytesMB
+					  << "MB | +5s: h=" << mWarm5.handles
+					  << " mem=" << mWarm5.privateBytesMB
+					  << "MB | +15s: h=" << mWarm15.handles
+					  << " mem=" << mWarm15.privateBytesMB << "MB\n";
+			} else if (c == b580MemSoakCycles) {
+				Sleep(50);
+				mEnd0 = SampleMetrics();
+				Sleep(5000);
+				mEnd5 = SampleMetrics();
+				Sleep(10000);
+				mEnd15 = SampleMetrics();
+				std::cout << "  [SAMPLE] c" << c << "  | immediate: h=" << mEnd0.handles
+					  << " mem=" << mEnd0.privateBytesMB
+					  << "MB | +5s: h=" << mEnd5.handles
+					  << " mem=" << mEnd5.privateBytesMB
+					  << "MB | +15s: h=" << mEnd15.handles
+					  << " mem=" << mEnd15.privateBytesMB << "MB\n";
+			} else if (c % 10 == 0) {
+				Sleep(50);
+				const auto m = SampleMetrics();
+				std::cout << "  [SAMPLE] c" << c << "  | immediate: h=" << m.handles
+					  << " mem=" << m.privateBytesMB << "MB\n";
+			}
+		}
+		const int hDelta15 =
+			static_cast<int>(mEnd15.handles) - static_cast<int>(mWarm15.handles);
+		const int mDelta15 = static_cast<int>(mEnd15.privateBytesMB) -
+				     static_cast<int>(mWarm15.privateBytesMB);
+		std::cout << "  [B580 EXTENDED SUMMARY (+15s equal rest, c5 -> c"
+			  << b580MemSoakCycles << ")] handles: " << mWarm15.handles << " -> "
+			  << mEnd15.handles << " (delta=" << hDelta15
+			  << "), privateMB: " << mWarm15.privateBytesMB << " -> "
+			  << mEnd15.privateBytesMB << " (delta=" << mDelta15 << "MB)\n";
+		VplRuntime::Instance().Shutdown();
+		return g_failures == 0 ? 0 : 1;
 	}
 
 	{
