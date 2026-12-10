@@ -1163,7 +1163,6 @@ bool VplEncoder::AllocateTaskPool(size_t initialSlotBytes, uint32_t poolSize, st
 			slot.buffer.resize(initialSlotBytes);
 			slot.BindBitstream();
 			slot.syncp = nullptr;
-			slot.inFlight = false;
 		}
 	} catch (const std::bad_alloc &) {
 		m_slots.clear();
@@ -1222,7 +1221,7 @@ bool VplEncoder::InitForUnitTest(const EncoderConfig &config, uint32_t asyncDept
 
 bool VplEncoder::GrowIdleSlotBuffer(TaskSlot &slot, std::string *errOut)
 {
-	if (slot.inFlight || slot.syncp != nullptr) {
+	if (slot.syncp != nullptr) {
 		SetFatal("Refusing to grow bitstream buffer of an in-flight task slot", errOut);
 		return false;
 	}
@@ -1245,11 +1244,11 @@ bool VplEncoder::GrowIdleSlotBuffer(TaskSlot &slot, std::string *errOut)
 	}
 }
 
-bool VplEncoder::SyncSlotAndEnqueuePacket(size_t slotIdx, NoProgressBudget &budget,
+bool VplEncoder::SyncOldestAndEnqueuePacket(NoProgressBudget &budget,
 					  std::string *errOut)
 {
-	TaskSlot &slot = m_slots[slotIdx];
-	if (!slot.inFlight || !slot.syncp) {
+	TaskSlot &slot = m_slots[m_inFlightOrder.front()];
+	if (!slot.syncp) {
 		SetFatal("Internal state error: attempted to sync an idle slot", errOut);
 		return false;
 	}
@@ -1271,7 +1270,7 @@ bool VplEncoder::SyncSlotAndEnqueuePacket(size_t slotIdx, NoProgressBudget &budg
 			continue;
 		}
 		if (st != MFX_ERR_NONE) {
-			// Keep slot.inFlight intact on error so Close() accurately sees unfinished state
+			// Keep the sync point intact on error so Close() accurately sees unfinished state
 			// and terminates the session safely via MFXVideoENCODE_Close / MFXClose.
 			SetFatal("MFXVideoCORE_SyncOperation failed on '" + m_adapter.displayLabel +
 					 "': " + MfxStatusToString(st) + " (" +
@@ -1282,14 +1281,7 @@ bool VplEncoder::SyncSlotAndEnqueuePacket(size_t slotIdx, NoProgressBudget &budg
 
 		// Sync completed cleanly: release slot ownership from in-flight ring.
 		slot.syncp = nullptr;
-		slot.inFlight = false;
-		if (!m_inFlightOrder.empty() && m_inFlightOrder.front() == slotIdx) {
-			m_inFlightOrder.pop_front();
-		} else {
-			auto it = std::find(m_inFlightOrder.begin(), m_inFlightOrder.end(), slotIdx);
-			if (it != m_inFlightOrder.end())
-				m_inFlightOrder.erase(it);
-		}
+		m_inFlightOrder.pop_front();
 
 		const size_t offset = static_cast<size_t>(slot.bs.DataOffset);
 		const size_t length = static_cast<size_t>(slot.bs.DataLength);
@@ -1375,11 +1367,10 @@ bool VplEncoder::HandleBusySyncPoint(mfxSyncPoint syncp, NoProgressBudget &budge
 	//    that slot so output ordering and slot ownership are never violated.
 	for (size_t pos = 0; pos < m_inFlightOrder.size(); ++pos) {
 		const size_t slotIdx = m_inFlightOrder[pos];
-		if (m_slots[slotIdx].inFlight && m_slots[slotIdx].syncp == syncp) {
+		if (m_slots[slotIdx].syncp == syncp) {
 			const size_t toSync = pos + 1;
 			for (size_t k = 0; k < toSync; ++k) {
-				if (!SyncSlotAndEnqueuePacket(m_inFlightOrder.front(), budget,
-							      errOut)) {
+				if (!SyncOldestAndEnqueuePacket(budget, errOut)) {
 					return false;
 				}
 			}
@@ -1473,7 +1464,7 @@ bool VplEncoder::EncodeFrame(const RawNv12Frame &frame, EncodedPacket **outPacke
 		if (gSt == MFX_WRN_ALLOC_TIMEOUT_EXPIRED || gSt == MFX_WRN_DEVICE_BUSY ||
 		    gSt == MFX_ERR_MORE_SURFACE) {
 			if (!m_inFlightOrder.empty()) {
-				if (!SyncSlotAndEnqueuePacket(m_inFlightOrder.front(), budget, errOut))
+				if (!SyncOldestAndEnqueuePacket(budget, errOut))
 					return false;
 				continue;
 			}
@@ -1547,7 +1538,7 @@ bool VplEncoder::EncodeFrame(const RawNv12Frame &frame, EncodedPacket **outPacke
 	// Step 3: Submit current input frame cleanly (always ingest input or fail; never skip input).
 	auto findIdleSlot = [&]() -> std::optional<size_t> {
 		for (size_t i = 0; i < m_slots.size(); ++i) {
-			if (!m_slots[i].inFlight)
+			if (!m_slots[i].syncp)
 				return i;
 		}
 		return std::nullopt;
@@ -1561,7 +1552,7 @@ bool VplEncoder::EncodeFrame(const RawNv12Frame &frame, EncodedPacket **outPacke
 					 errOut);
 				return false;
 			}
-			if (!SyncSlotAndEnqueuePacket(m_inFlightOrder.front(), budget, errOut))
+			if (!SyncOldestAndEnqueuePacket(budget, errOut))
 				return false;
 			continue;
 		}
@@ -1586,13 +1577,11 @@ bool VplEncoder::EncodeFrame(const RawNv12Frame &frame, EncodedPacket **outPacke
 				m_inFlightOrder.push_back(slotIdx);
 			} catch (const std::bad_alloc &) {
 				slot.syncp = syncp;
-				slot.inFlight = true;
 				SetFatalNoAlloc("Out of memory recording in-flight encode syncp",
 						errOut);
 				return false;
 			}
 			slot.syncp = syncp;
-			slot.inFlight = true;
 			budget.RecordProgress();
 			break;
 		}
@@ -1615,7 +1604,7 @@ bool VplEncoder::EncodeFrame(const RawNv12Frame &frame, EncodedPacket **outPacke
 				continue;
 			}
 			if (!m_inFlightOrder.empty()) {
-				if (!SyncSlotAndEnqueuePacket(m_inFlightOrder.front(), budget, errOut))
+				if (!SyncOldestAndEnqueuePacket(budget, errOut))
 					return false;
 				continue;
 			}
@@ -1663,7 +1652,7 @@ bool VplEncoder::EncodeFrame(const RawNv12Frame &frame, EncodedPacket **outPacke
 	// Step 4: Steady-state delivery:
 	if (m_pendingPackets.empty() &&
 	    m_inFlightOrder.size() >= static_cast<size_t>(m_negotiated.asyncDepth)) {
-		if (!SyncSlotAndEnqueuePacket(m_inFlightOrder.front(), budget, errOut))
+		if (!SyncOldestAndEnqueuePacket(budget, errOut))
 			return false;
 	}
 
@@ -1685,7 +1674,7 @@ bool VplEncoder::Drain(std::vector<EncodedPacket> &outPackets, std::string *errO
 
 	auto findIdleSlot = [&]() -> std::optional<size_t> {
 		for (size_t i = 0; i < m_slots.size(); ++i) {
-			if (!m_slots[i].inFlight)
+			if (!m_slots[i].syncp)
 				return i;
 		}
 		return std::nullopt;
@@ -1696,7 +1685,7 @@ bool VplEncoder::Drain(std::vector<EncodedPacket> &outPackets, std::string *errO
 		if (!idleSlot.has_value()) {
 			if (m_inFlightOrder.empty())
 				break;
-			if (!SyncSlotAndEnqueuePacket(m_inFlightOrder.front(), budget, errOut))
+			if (!SyncOldestAndEnqueuePacket(budget, errOut))
 				return false;
 			continue;
 		}
@@ -1717,12 +1706,10 @@ bool VplEncoder::Drain(std::vector<EncodedPacket> &outPackets, std::string *errO
 				m_inFlightOrder.push_back(slotIdx);
 			} catch (const std::bad_alloc &) {
 				slot.syncp = syncp;
-				slot.inFlight = true;
 				SetFatalNoAlloc("Out of memory recording drain syncp", errOut);
 				return false;
 			}
 			slot.syncp = syncp;
-			slot.inFlight = true;
 			budget.RecordProgress();
 			continue;
 		}
@@ -1742,7 +1729,7 @@ bool VplEncoder::Drain(std::vector<EncodedPacket> &outPackets, std::string *errO
 				continue;
 			}
 			if (!m_inFlightOrder.empty()) {
-				if (!SyncSlotAndEnqueuePacket(m_inFlightOrder.front(), budget, errOut))
+				if (!SyncOldestAndEnqueuePacket(budget, errOut))
 					return false;
 				continue;
 			}
@@ -1767,7 +1754,7 @@ bool VplEncoder::Drain(std::vector<EncodedPacket> &outPackets, std::string *errO
 	}
 
 	while (!m_inFlightOrder.empty()) {
-		if (!SyncSlotAndEnqueuePacket(m_inFlightOrder.front(), budget, errOut))
+		if (!SyncOldestAndEnqueuePacket(budget, errOut))
 			return false;
 	}
 
@@ -1802,7 +1789,7 @@ void VplEncoder::Close() noexcept
 						return true;
 					const size_t slotIdx = m_inFlightOrder.front();
 					TaskSlot &slot = m_slots[slotIdx];
-					while (slot.inFlight && slot.syncp) {
+					while (slot.syncp) {
 						const uint32_t rem = closeBudget.RemainingMs();
 						if (rem == 0) {
 							m_lastCloseDiag.flushTimedOut = true;
@@ -1815,11 +1802,10 @@ void VplEncoder::Close() noexcept
 							continue;
 						if (st == MFX_ERR_NONE) {
 							slot.syncp = nullptr;
-							slot.inFlight = false;
 							m_inFlightOrder.pop_front();
 							return true;
 						}
-						// B2: Preserve slot.inFlight on Sync failure until Close terminates session.
+						// B2: Preserve the sync point on Sync failure until Close terminates session.
 						m_lastCloseDiag.flushStatus = st;
 						return false;
 					}
@@ -1835,7 +1821,7 @@ void VplEncoder::Close() noexcept
 					}
 					size_t idleIdx = m_slots.size();
 					for (size_t i = 0; i < m_slots.size(); ++i) {
-						if (!m_slots[i].inFlight) {
+						if (!m_slots[i].syncp) {
 							idleIdx = i;
 							break;
 						}
@@ -1863,14 +1849,12 @@ void VplEncoder::Close() noexcept
 							m_inFlightOrder.push_back(idleIdx);
 						} catch (...) {
 							slot.syncp = syncp;
-							slot.inFlight = true;
 							m_lastCloseDiag.flushStatus =
 								MFX_ERR_MEMORY_ALLOC;
 							flushAborted = true;
 							break;
 						}
 						slot.syncp = syncp;
-						slot.inFlight = true;
 						continue;
 					}
 					if (st == MFX_ERR_MORE_DATA) {
