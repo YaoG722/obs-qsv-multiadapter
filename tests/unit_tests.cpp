@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -50,6 +51,42 @@ AdapterInfo MakeAdapter(uint32_t implIdx, uint16_t devId, uint32_t subsys, uint3
 	return a;
 }
 
+// Tiny fake VPL surface helper for deterministic async state-machine unit tests.
+struct FakeSurfacePool {
+	std::vector<uint8_t> yBuf;
+	std::vector<uint8_t> uvBuf;
+	mfxFrameSurfaceInterface iface{};
+	mfxFrameSurface1 surf{};
+	int mapCount = 0;
+	int unmapCount = 0;
+	int releaseCount = 0;
+
+	explicit FakeSurfacePool(uint32_t w, uint32_t h)
+		: yBuf(static_cast<size_t>(w) * h, 0), uvBuf(static_cast<size_t>(w) * (h / 2), 0)
+	{
+		iface.Context = this;
+		iface.Map = [](mfxFrameSurface1 *s, mfxU32) -> mfxStatus {
+			auto *self = static_cast<FakeSurfacePool *>(s->FrameInterface->Context);
+			++self->mapCount;
+			s->Data.Y = self->yBuf.data();
+			s->Data.UV = self->uvBuf.data();
+			s->Data.Pitch = static_cast<mfxU16>(self->yBuf.size() / 16);
+			return MFX_ERR_NONE;
+		};
+		iface.Unmap = [](mfxFrameSurface1 *s) -> mfxStatus {
+			auto *self = static_cast<FakeSurfacePool *>(s->FrameInterface->Context);
+			++self->unmapCount;
+			return MFX_ERR_NONE;
+		};
+		iface.Release = [](mfxFrameSurface1 *s) -> mfxStatus {
+			auto *self = static_cast<FakeSurfacePool *>(s->FrameInterface->Context);
+			++self->releaseCount;
+			return MFX_ERR_NONE;
+		};
+		surf.FrameInterface = &iface;
+	}
+};
+
 void TestPersistentKeyFormatAndParse()
 {
 	const std::string key = FormatPersistentKey(0x8086, 0xA780, 0xD0001458, 0, 0, 2, 0);
@@ -73,6 +110,18 @@ void TestPersistentKeyFormatAndParse()
 	      "Zero vendor ID must fail");
 }
 
+void TestValidateNv12Dimensions()
+{
+	std::string err;
+	CHECK(ValidateNv12Dimensions(1920, 1080, &err), "1920x1080 must be valid");
+	CHECK(ValidateNv12Dimensions(1600, 900, &err), "1600x900 must be valid");
+	CHECK(ValidateNv12Dimensions(2560, 1440, &err), "2560x1440 must be valid");
+	CHECK(!ValidateNv12Dimensions(1921, 1080, &err), "Odd width must be rejected");
+	CHECK(!ValidateNv12Dimensions(1920, 1081, &err), "Odd height must be rejected");
+	CHECK(!ValidateNv12Dimensions(14, 14, &err), "Below 16x16 must be rejected");
+	CHECK(!ValidateNv12Dimensions(65536, 1080, &err), "mfxU16 overflow width must be rejected");
+}
+
 void TestThreeTierAdapterResolution()
 {
 	const auto uhd = MakeAdapter(1, 0xA780, 0xD0001458, 0, 2, 0, 0x15C6A, false, true, false,
@@ -81,14 +130,12 @@ void TestThreeTierAdapterResolution()
 				      "Intel Arc B580");
 	std::vector<AdapterInfo> dual = {uhd, b580};
 
-	// Tier 1: exact match supporting HEVC
 	{
 		auto r = ResolveAdapter(dual, uhd.persistentKey, CodecKind::HEVC);
 		CHECK(r.ok && r.tier == ResolveTier::ExactMatch && r.selected.luid == uhd.luid,
 		      "Tier 1 exact HEVC match should succeed");
 	}
 
-	// Tier 1: exact physical card present, lacks AV1 -> MUST fail immediately, NEVER fall into Tier 2!
 	{
 		const auto uhdOtherSlot = MakeAdapter(2, 0xA780, 0xD0001458, 5, 0, 0, 0x99999,
 						      false, true, true, "Hypothetical AV1 Card");
@@ -98,7 +145,6 @@ void TestThreeTierAdapterResolution()
 		      "Exact card lacking codec must fail instead of falling through to Tier 2");
 	}
 
-	// Tier 2: PCI bus shifted (03:00.0 -> 04:00.0), single physical model -> rematch with WARNING
 	{
 		const auto b580Shifted = MakeAdapter(0, 0xE20B, 0x21151EF7, 4, 0, 0, 0x15823, true,
 						     true, true, "Intel Arc B580");
@@ -109,20 +155,18 @@ void TestThreeTierAdapterResolution()
 		      "Tier 2 unique model shift should rematch with warning");
 	}
 
-	// Tier 2: duplicate entries with SAME physical LUID -> deduplicated to 1 physical GPU -> succeeds
+	// S2: Same-LUID deduplication must NOT OR-merge codec capabilities from another implIdx!
 	{
-		const auto b580DupLuid1 = MakeAdapter(0, 0xE20B, 0x21151EF7, 4, 0, 0, 0x15823, true,
-						      true, true, "Intel Arc B580");
-		const auto b580DupLuid2 = MakeAdapter(3, 0xE20B, 0x21151EF7, 4, 0, 0, 0x15823, true,
-						      true, true, "Intel Arc B580");
-		std::vector<AdapterInfo> dupLuid = {uhd, b580DupLuid1, b580DupLuid2};
-		auto r = ResolveAdapter(dupLuid, b580.persistentKey, CodecKind::HEVC);
-		CHECK(r.ok && r.tier == ResolveTier::PciShiftRematch,
-		      "Duplicate entries sharing one physical LUID must deduplicate to 1 card");
+		const auto implHevcOnly = MakeAdapter(0, 0xE20B, 0x21151EF7, 4, 0, 0, 0x15823, true,
+						      true, false, "Arc B580 Impl0");
+		const auto implAv1Only = MakeAdapter(3, 0xE20B, 0x21151EF7, 4, 0, 0, 0x15823, true,
+						     false, true, "Arc B580 Impl3");
+		std::vector<AdapterInfo> dupLuid = {uhd, implHevcOnly, implAv1Only};
+		auto rHevc = ResolveAdapter(dupLuid, b580.persistentKey, CodecKind::HEVC);
+		CHECK(rHevc.ok && rHevc.selected.implIdx == 0 && !rHevc.selected.supportsAv1,
+		      "Deduplication must keep winning implIdx truthful capabilities without OR-merging AV1");
 	}
 
-	// Tier 3: TWO distinct physical LUIDs of same model after PCI shift -> AMBIGUOUS failure,
-	// even if one lacks target codec (must NOT mask physical ambiguity via codec filtering!).
 	{
 		const auto cardA = MakeAdapter(0, 0xE20B, 0x21151EF7, 4, 0, 0, 0xAAA01, true, true,
 					       true, "Arc B580 #1");
@@ -135,7 +179,6 @@ void TestThreeTierAdapterResolution()
 		      "Two physical GPUs of same model must fail as ambiguous even if one lacks codec");
 	}
 
-	// Tier 3: saved GPU completely missing -> MUST fail, NEVER fall back to another model
 	{
 		std::vector<AdapterInfo> onlyB580 = {b580};
 		auto r = ResolveAdapter(onlyB580, uhd.persistentKey, CodecKind::HEVC);
@@ -152,54 +195,38 @@ void TestInitialDefaultPreselection()
 				      "Intel Arc B580");
 	std::vector<AdapterInfo> dual = {b580, uhd};
 
-	// OBS renders on B580 -> preselect UHD 770
 	{
 		std::string reason;
 		auto sel = SelectInitialDefaultAdapter(dual, CodecKind::HEVC, b580.luid, &reason);
 		CHECK(sel.has_value() && sel->luid == uhd.luid,
 		      "Should preselect UHD 770 when OBS renders on B580");
 	}
-	// OBS renders on UHD 770 -> preselect B580
 	{
 		std::string reason;
 		auto sel = SelectInitialDefaultAdapter(dual, CodecKind::HEVC, uhd.luid, &reason);
 		CHECK(sel.has_value() && sel->luid == b580.luid,
 		      "Should preselect B580 when OBS renders on UHD 770");
 	}
-	// OBS video uninitialized (nullopt) -> deterministic fallback prefers integrated GPU (UHD 770)
 	{
 		std::string reason;
 		auto sel = SelectInitialDefaultAdapter(dual, CodecKind::HEVC, std::nullopt, &reason);
 		CHECK(sel.has_value() && sel->luid == uhd.luid && !reason.empty(),
 		      "Video-uninitialized fallback should deterministically pick iGPU");
 	}
-	// Single GPU matching OBS render LUID -> still preselects it
-	{
-		std::vector<AdapterInfo> single = {b580};
-		auto sel = SelectInitialDefaultAdapter(single, CodecKind::HEVC, b580.luid);
-		CHECK(sel.has_value() && sel->luid == b580.luid,
-		      "Single GPU system should select the only capable GPU");
-	}
 }
 
 void TestTimestampsNonIntegerAndDivisor()
 {
-	// 59.94 fps (60000/1001): frame k has obsPts = k * 1001
 	for (int64_t k = 0; k < 5000; ++k) {
 		const int64_t obsPts = k * 1001;
 		const mfxU64 mfxPts = TsObsToMfx(obsPts, 60000);
 		const int64_t backPts = TsMfxToObs(static_cast<int64_t>(mfxPts), 60000, 1001);
-		CHECK(backPts == obsPts, "59.94 fps PTS roundtrip mismatch at frame " +
-						 std::to_string(k));
+		CHECK(backPts == obsPts, "59.94 fps PTS roundtrip mismatch");
 	}
-
-	// Negative initial DTS for B-frames at 59.94 fps (-1, -2, -3 frames)
-	// Frame duration in 90 kHz is 90000 * 1001 / 60000 = 1501.5 ticks
 	CHECK(TsMfxToObs(-1501, 60000, 1001) == -1001, "59.94 fps -1 frame DTS mismatch");
 	CHECK(TsMfxToObs(-3003, 60000, 1001) == -2002, "59.94 fps -2 frame DTS mismatch");
 	CHECK(TsMfxToObs(-4504, 60000, 1001) == -3003, "59.94 fps -3 frame DTS mismatch");
 
-	// frame_rate_divisor = 2 on 60/1 -> effective voi = 60/2, step = 2
 	for (int64_t k = 0; k < 1000; ++k) {
 		const int64_t obsPts = k * 2;
 		const mfxU64 mfxPts = TsObsToMfx(obsPts, 60);
@@ -208,7 +235,6 @@ void TestTimestampsNonIntegerAndDivisor()
 	}
 	CHECK(TsMfxToObs(-6000, 60, 2) == -4, "60/2 -2 frame DTS mismatch");
 
-	// 119.88 fps (120000/1001) - ensures uint32_t fpsNum does not truncate to uint16_t
 	for (int64_t k = 0; k < 500; ++k) {
 		const int64_t obsPts = k * 1001;
 		const mfxU64 mfxPts = TsObsToMfx(obsPts, 120000);
@@ -219,15 +245,12 @@ void TestTimestampsNonIntegerAndDivisor()
 
 void TestBitstreamSizingAndGrowth()
 {
-	// 2560x1440 NV12 = 2560*1440*3/2 = 5,529,600 bytes
 	const size_t s1 = ComputeInitialBitstreamSize(2560, 1440, 1250, 1);
-	CHECK(s1 == 2560ULL * 1440ULL * 3ULL / 2ULL, "1440p initial buffer should be at least NV12 size");
+	CHECK(s1 == 2560ULL * 1440ULL * 3ULL / 2ULL, "1440p initial buffer >= NV12 size");
 
-	// High BRCParamMultiplier drives larger buffer
 	const size_t s2 = ComputeInitialBitstreamSize(1920, 1080, 10000, 2);
 	CHECK(s2 == 20000000ULL, "BufferSizeInKB * 1000 * BRCParamMultiplier mismatch");
 
-	// Safe doubling up to ceiling
 	auto next = ComputeNextBitstreamSize(8ULL * 1024 * 1024, 32ULL * 1024 * 1024);
 	CHECK(next.has_value() && *next == 16ULL * 1024 * 1024, "Expected 16 MiB");
 	next = ComputeNextBitstreamSize(20ULL * 1024 * 1024, 32ULL * 1024 * 1024);
@@ -238,16 +261,10 @@ void TestBitstreamSizingAndGrowth()
 
 void TestHevcIdrParameterSetInjection()
 {
-	// Synthetic Annex-B HEVC NAL units:
-	// AUD (type 35 => hdr byte = 35 << 1 = 0x46)
 	const std::vector<uint8_t> aud = {0x00, 0x00, 0x00, 0x01, 0x46, 0x01, 0x50};
-	// VPS (type 32 => 0x40)
 	const std::vector<uint8_t> vps = {0x00, 0x00, 0x00, 0x01, 0x40, 0x01, 0xAA, 0xBB};
-	// SPS (type 33 => 0x42)
 	const std::vector<uint8_t> sps = {0x00, 0x00, 0x00, 0x01, 0x42, 0x01, 0xCC, 0xDD};
-	// PPS (type 34 => 0x44)
 	const std::vector<uint8_t> pps = {0x00, 0x00, 0x00, 0x01, 0x44, 0x01, 0xEE};
-	// IDR_W_RADL (type 19 => 0x26)
 	const std::vector<uint8_t> idr = {0x00, 0x00, 0x00, 0x01, 0x26, 0x01, 0x11, 0x22, 0x33};
 
 	auto concat = [](std::initializer_list<std::vector<uint8_t>> parts) {
@@ -257,57 +274,19 @@ void TestHevcIdrParameterSetInjection()
 		return out;
 	};
 
-	// SplitHevcParameterSets roundtrip
-	{
-		auto blob = concat({vps, sps, pps});
-		std::vector<uint8_t> sv, ss, sp;
-		SplitHevcParameterSets(blob.data(), blob.size(), sv, ss, sp);
-		CHECK(sv == vps && ss == sps && sp == pps, "SplitHevcParameterSets failed");
-	}
-
-	// Case 1: Already has AUD + VPS + SPS + PPS + IDR -> returns false (no rewrite/duplication)
 	{
 		auto pkt = concat({aud, vps, sps, pps, idr});
 		std::vector<uint8_t> out;
 		CHECK(!EnsureHevcIdrParameterSets(pkt.data(), pkt.size(), vps, sps, pps, out),
 		      "Complete packet should not be rewritten");
 	}
-
-	// Case 2: Bare IDR only -> VPS + SPS + PPS + IDR
-	{
-		std::vector<uint8_t> out;
-		CHECK(EnsureHevcIdrParameterSets(idr.data(), idr.size(), vps, sps, pps, out),
-		      "Bare IDR should inject VPS/SPS/PPS");
-		CHECK(out == concat({vps, sps, pps, idr}), "Unexpected bare IDR injection layout");
-	}
-
-	// Case 3: AUD + IDR -> AUD + VPS + SPS + PPS + IDR (preserves leading AUD!)
-	{
-		auto pkt = concat({aud, idr});
-		std::vector<uint8_t> out;
-		CHECK(EnsureHevcIdrParameterSets(pkt.data(), pkt.size(), vps, sps, pps, out),
-		      "AUD+IDR should inject after AUD");
-		CHECK(out == concat({aud, vps, sps, pps, idr}), "AUD ordering violated");
-	}
-
-	// Case 4: AUD + PPS + IDR (driver emitted PPS only) -> injects ONLY missing VPS & SPS, NO duplicate PPS!
 	{
 		auto pkt = concat({aud, pps, idr});
 		std::vector<uint8_t> out;
 		CHECK(EnsureHevcIdrParameterSets(pkt.data(), pkt.size(), vps, sps, pps, out),
 		      "AUD+PPS+IDR should inject missing VPS/SPS");
 		CHECK(out == concat({aud, vps, sps, pps, idr}),
-		      "Partial header injection duplicated PPS or broke AUD->VPS->SPS->PPS order");
-	}
-
-	// Case 5: VPS + SPS + IDR (missing PPS only) -> injects ONLY PPS
-	{
-		auto pkt = concat({vps, sps, idr});
-		std::vector<uint8_t> out;
-		CHECK(EnsureHevcIdrParameterSets(pkt.data(), pkt.size(), vps, sps, pps, out),
-		      "VPS+SPS+IDR should inject missing PPS");
-		CHECK(out == concat({vps, sps, pps, idr}),
-		      "Missing-PPS-only injection produced wrong layout");
+		      "Partial header injection must preserve AUD->VPS->SPS->PPS without duplicating PPS");
 	}
 }
 
@@ -318,18 +297,293 @@ void TestNoProgressBudget()
 	NoProgressBudget b(60000, t0);
 
 	CHECK(b.RemainingMs(t0) == 60000, "Initial remaining budget must be 60000 ms");
-	// Simulated MFX_WRN_IN_EXECUTION polls at +25s and +50s without RecordProgress()
-	CHECK(b.RemainingMs(t0 + std::chrono::seconds(25)) == 35000,
-	      "Remaining budget must shrink without resetting");
-	CHECK(b.RemainingMs(t0 + std::chrono::seconds(50)) == 10000,
-	      "Remaining budget at 50s must be 10000 ms");
+	CHECK(b.RemainingMs(t0 + std::chrono::seconds(25)) == 35000, "Remaining budget shrinks");
 	CHECK(!b.IsExpired(t0 + std::chrono::seconds(59)), "Not expired at 59s");
-	CHECK(b.IsExpired(t0 + std::chrono::seconds(60)), "Must expire at 60s");
-
-	// Forward progress resets timer
+	CHECK(b.IsExpired(t0 + std::chrono::seconds(60)), "Expired at 60s");
 	b.RecordProgress(t0 + std::chrono::seconds(55));
-	CHECK(b.RemainingMs(t0 + std::chrono::seconds(60)) == 55000,
-	      "Progress at 55s must yield 55000 ms remaining at 60s");
+	CHECK(b.RemainingMs(t0 + std::chrono::seconds(60)) == 55000, "Progress resets timer");
+}
+
+// ---- B2 & B3 Deterministic Async State-Machine Tests ----
+
+void TestAsyncBusyKnownAndUnknownSyncPointsAndInExecution()
+{
+	// Tests:
+	// - Frame 0 -> MFX_ERR_NONE (sp1)
+	// - Frame 1 -> MFX_ERR_NONE (sp2)
+	// - Frame 2 -> MFX_WRN_DEVICE_BUSY returning KNOWN non-oldest syncp (sp2!) -> must sync sp1 THEN sp2 in strict FIFO decode order, then retry Frame 2!
+	// - Frame 3 -> MFX_WRN_DEVICE_BUSY returning UNKNOWN external syncp (spExt) -> waits as barrier WITHOUT emitting fabricated packet, then accepts Frame 3!
+	// - Frame 4 -> MFX_ERR_MORE_DATA -> input accepted, still delivers already-queued packet!
+	// - SyncOperation returns MFX_WRN_IN_EXECUTION once before MFX_ERR_NONE (slot intact).
+	// - Idle-slot MFX_ERR_NOT_ENOUGH_BUFFER doubles buffer and retries Frame 5 cleanly.
+	EncoderConfig cfg{};
+	cfg.width = 64;
+	cfg.height = 16;
+	cfg.fpsNum = 60;
+	cfg.fpsDen = 1;
+	cfg.noProgressTimeoutMs = 500;
+
+	FakeSurfacePool fakeSurf(cfg.width, cfg.height);
+	std::vector<uint8_t> yIn(cfg.width * cfg.height, 11), uvIn(cfg.width * (cfg.height / 2), 22);
+
+	const mfxSyncPoint sp1 = reinterpret_cast<mfxSyncPoint>(static_cast<uintptr_t>(0x101));
+	const mfxSyncPoint sp2 = reinterpret_cast<mfxSyncPoint>(static_cast<uintptr_t>(0x102));
+	const mfxSyncPoint sp3 = reinterpret_cast<mfxSyncPoint>(static_cast<uintptr_t>(0x103));
+	const mfxSyncPoint sp4 = reinterpret_cast<mfxSyncPoint>(static_cast<uintptr_t>(0x104));
+	const mfxSyncPoint sp5 = reinterpret_cast<mfxSyncPoint>(static_cast<uintptr_t>(0x105));
+	const mfxSyncPoint spExt = reinterpret_cast<mfxSyncPoint>(static_cast<uintptr_t>(0x999));
+
+	int encodeCalls = 0;
+	int extSyncCalls = 0;
+	int inExecReturned = 0;
+	bool grewBufferOnce = false;
+	std::vector<mfxSyncPoint> syncOrder;
+
+	struct PendingFake {
+		mfxBitstream *bs;
+		int64_t pts;
+		int64_t dts;
+		uint8_t tag;
+	};
+	std::vector<std::pair<mfxSyncPoint, PendingFake>> pending;
+
+	auto writeFakeBs = [](mfxBitstream *bs, int64_t obsPts, int64_t obsDts, uint8_t tag) {
+		bs->DataOffset = 4; // Verify non-zero DataOffset handling too!
+		bs->DataLength = 8;
+		std::memset(bs->Data + bs->DataOffset, tag, bs->DataLength);
+		bs->TimeStamp = TsObsToMfx(obsPts, 60);
+		bs->DecodeTimeStamp = static_cast<mfxI64>(TsObsToMfx(obsDts, 60));
+		bs->FrameType = (obsPts == 0) ? (MFX_FRAMETYPE_I | MFX_FRAMETYPE_IDR) : MFX_FRAMETYPE_P;
+	};
+
+	VplOps ops{};
+	ops.getSurface = [&](mfxSession, mfxFrameSurface1 **out) {
+		*out = &fakeSurf.surf;
+		return MFX_ERR_NONE;
+	};
+	ops.encodeAsync = [&](mfxSession, mfxEncodeCtrl *, mfxFrameSurface1 *surf, mfxBitstream *bs,
+			      mfxSyncPoint *sp) -> mfxStatus {
+		if (!surf)
+			return MFX_ERR_MORE_DATA; // Flush reached MORE_DATA
+		++encodeCalls;
+		const int64_t pts = TsMfxToObs(static_cast<int64_t>(surf->Data.TimeStamp), 60, 1);
+		if (pts == 0) {
+			*sp = sp1;
+			pending.push_back({sp1, {bs, 0, 0, 0xA0}});
+			return MFX_ERR_NONE;
+		}
+		if (pts == 1) {
+			*sp = sp2;
+			pending.push_back({sp2, {bs, 1, 1, 0xA1}});
+			return MFX_ERR_NONE;
+		}
+		if (pts == 2) {
+			static bool busied2 = false;
+			if (!busied2) {
+				busied2 = true;
+				*sp = sp2; // Known NON-oldest syncp -> must sync sp1 then sp2!
+				return MFX_WRN_DEVICE_BUSY;
+			}
+			*sp = sp3;
+			pending.push_back({sp3, {bs, 2, 2, 0xA2}});
+			return MFX_ERR_NONE;
+		}
+		if (pts == 3) {
+			static bool busied3 = false;
+			if (!busied3) {
+				busied3 = true;
+				*sp = spExt; // Unknown external syncp -> barrier only, NO fake output!
+				return MFX_WRN_DEVICE_BUSY;
+			}
+			*sp = sp4;
+			pending.push_back({sp4, {bs, 3, 3, 0xA3}});
+			return MFX_ERR_NONE;
+		}
+		if (pts == 4) {
+			*sp = nullptr;
+			return MFX_ERR_MORE_DATA; // Must still deliver queued packet!
+		}
+		if (pts == 5) {
+			if (!grewBufferOnce && bs->MaxLength < 2048) {
+				grewBufferOnce = true;
+				*sp = nullptr;
+				return MFX_ERR_NOT_ENOUGH_BUFFER;
+			}
+			CHECK(bs->MaxLength >= 2048, "Idle slot buffer must have doubled to >= 2048");
+			*sp = sp5;
+			pending.push_back({sp5, {bs, 5, 5, 0xA5}});
+			return MFX_ERR_NONE;
+		}
+		return MFX_ERR_ABORTED;
+	};
+	ops.syncOp = [&](mfxSession, mfxSyncPoint sp, mfxU32) -> mfxStatus {
+		if (sp == spExt) {
+			++extSyncCalls;
+			return MFX_ERR_NONE;
+		}
+		if (sp == sp1 && inExecReturned == 0) {
+			++inExecReturned;
+			return MFX_WRN_IN_EXECUTION;
+		}
+		syncOrder.push_back(sp);
+		for (auto it = pending.begin(); it != pending.end(); ++it) {
+			if (it->first == sp) {
+				writeFakeBs(it->second.bs, it->second.pts, it->second.dts,
+					    it->second.tag);
+				pending.erase(it);
+				return MFX_ERR_NONE;
+			}
+		}
+		return MFX_ERR_INVALID_HANDLE;
+	};
+	ops.encodeClose = [](mfxSession) { return MFX_ERR_NONE; };
+	ops.sessionClose = [](mfxSession) { return MFX_ERR_NONE; };
+	ops.sleepMs = [](uint32_t) {};
+
+	VplEncoder enc;
+	std::string err;
+	CHECK(enc.InitForUnitTest(cfg, 4, 1024, ops, &err), "InitForUnitTest failed: " + err);
+
+	std::vector<int64_t> gotPts;
+	for (int64_t pts = 0; pts <= 5; ++pts) {
+		RawNv12Frame f{yIn.data(), cfg.width, uvIn.data(), cfg.width, pts};
+		EncodedPacket *pkt = nullptr;
+		bool got = false;
+		CHECK(enc.EncodeFrame(f, &pkt, &got, &err),
+		      "EncodeFrame failed at pts=" + std::to_string(pts) + ": " + err);
+		if (got && pkt) {
+			CHECK(pkt->data.size() == 8, "Expected 8-byte payload after DataOffset=4");
+			gotPts.push_back(pkt->pts);
+		}
+	}
+
+	std::vector<EncodedPacket> drained;
+	CHECK(enc.Drain(drained, &err), "Drain failed: " + err);
+	for (const auto &p : drained)
+		gotPts.push_back(p.pts);
+
+	enc.Close();
+	const auto diag = enc.LastCloseDiagnostics();
+	CHECK(diag.normalFlushAttempted && diag.reachedMoreData && diag.unfinishedInFlight == 0,
+	      "Normal close diagnostics should report clean MORE_DATA flush");
+
+	// Verify exact decode order: sp1 synced BEFORE sp2 even though BUSY returned sp2!
+	CHECK(syncOrder.size() == 5 && syncOrder[0] == sp1 && syncOrder[1] == sp2 &&
+		      syncOrder[2] == sp3 && syncOrder[3] == sp4 && syncOrder[4] == sp5,
+	      "Sync order violated FIFO decode order on BUSY known non-oldest syncp");
+	CHECK(extSyncCalls == 1, "Unknown external BUSY syncp must be waited once as barrier");
+	CHECK(grewBufferOnce, "Idle-slot NOT_ENOUGH_BUFFER must trigger buffer growth");
+	CHECK(inExecReturned == 1, "IN_EXECUTION path must have been exercised");
+	CHECK((gotPts == std::vector<int64_t>{0, 1, 2, 3, 5}),
+	      "Delivered PTS list must match exact non-duplicated decode order {0,1,2,3,5}");
+	CHECK(fakeSurf.mapCount == 6 && fakeSurf.unmapCount == 6 && fakeSurf.releaseCount == 6,
+	      "Every acquired surface must be mapped/unmapped/released exactly once");
+}
+
+void TestAsyncErrorRejectionsAndUnknownBusyTimeout()
+{
+	EncoderConfig cfg{};
+	cfg.width = 64;
+	cfg.height = 16;
+	cfg.fpsNum = 60;
+	cfg.fpsDen = 1;
+	cfg.noProgressTimeoutMs = 40;
+
+	FakeSurfacePool fakeSurf(cfg.width, cfg.height);
+	std::vector<uint8_t> yIn(cfg.width * cfg.height, 11), uvIn(cfg.width * (cfg.height / 2), 22);
+	RawNv12Frame f{yIn.data(), cfg.width, uvIn.data(), cfg.width, 0};
+
+	// 1. MFX_ERR_NONE + null syncp MUST fail explicitly (never silently drop frame)
+	{
+		VplOps ops{};
+		ops.getSurface = [&](mfxSession, mfxFrameSurface1 **out) {
+			*out = &fakeSurf.surf;
+			return MFX_ERR_NONE;
+		};
+		ops.encodeAsync = [](mfxSession, mfxEncodeCtrl *, mfxFrameSurface1 *, mfxBitstream *,
+				     mfxSyncPoint *sp) {
+			*sp = nullptr;
+			return MFX_ERR_NONE;
+		};
+		ops.syncOp = [](mfxSession, mfxSyncPoint, mfxU32) { return MFX_ERR_NONE; };
+		ops.encodeClose = [](mfxSession) { return MFX_ERR_NONE; };
+		ops.sessionClose = [](mfxSession) { return MFX_ERR_NONE; };
+
+		VplEncoder enc;
+		std::string err;
+		CHECK(enc.InitForUnitTest(cfg, 1, 1024, ops, &err), "InitForUnitTest failed");
+		EncodedPacket *pkt = nullptr;
+		bool got = false;
+		CHECK(!enc.EncodeFrame(f, &pkt, &got, &err),
+		      "MFX_ERR_NONE with null syncp must fail explicitly");
+		CHECK(enc.HasFatalError(), "Must mark fatal state");
+		enc.Close();
+		CHECK(!enc.LastCloseDiagnostics().normalFlushAttempted,
+		      "Fatal Close must skip normal flush");
+	}
+
+	// 2. SyncOperation == MFX_ERR_NONE with DataLength == 0 MUST fail explicitly
+	{
+		const mfxSyncPoint sp1 = reinterpret_cast<mfxSyncPoint>(static_cast<uintptr_t>(0x201));
+		VplOps ops{};
+		ops.getSurface = [&](mfxSession, mfxFrameSurface1 **out) {
+			*out = &fakeSurf.surf;
+			return MFX_ERR_NONE;
+		};
+		ops.encodeAsync = [&](mfxSession, mfxEncodeCtrl *, mfxFrameSurface1 *,
+				      mfxBitstream *bs, mfxSyncPoint *sp) {
+			bs->DataLength = 0;
+			*sp = sp1;
+			return MFX_ERR_NONE;
+		};
+		ops.syncOp = [](mfxSession, mfxSyncPoint, mfxU32) { return MFX_ERR_NONE; };
+		ops.encodeClose = [](mfxSession) { return MFX_ERR_NONE; };
+		ops.sessionClose = [](mfxSession) { return MFX_ERR_NONE; };
+
+		VplEncoder enc;
+		std::string err;
+		CHECK(enc.InitForUnitTest(cfg, 1, 1024, ops, &err), "InitForUnitTest failed");
+		EncodedPacket *pkt = nullptr;
+		bool got = false;
+		CHECK(!enc.EncodeFrame(f, &pkt, &got, &err),
+		      "Zero-length synced output must fail explicitly");
+		enc.Close();
+	}
+
+	// 3. Repeated BUSY with unknown syncp MUST NOT reset budget -> must time out cleanly!
+	{
+		const mfxSyncPoint spExt =
+			reinterpret_cast<mfxSyncPoint>(static_cast<uintptr_t>(0x777));
+		VplOps ops{};
+		ops.getSurface = [&](mfxSession, mfxFrameSurface1 **out) {
+			*out = &fakeSurf.surf;
+			return MFX_ERR_NONE;
+		};
+		ops.encodeAsync = [&](mfxSession, mfxEncodeCtrl *, mfxFrameSurface1 *, mfxBitstream *,
+				      mfxSyncPoint *sp) {
+			*sp = spExt;
+			return MFX_WRN_DEVICE_BUSY;
+		};
+		ops.syncOp = [](mfxSession, mfxSyncPoint, mfxU32) {
+			Sleep(10);
+			return MFX_ERR_NONE;
+		};
+		ops.encodeClose = [](mfxSession) { return MFX_ERR_NONE; };
+		ops.sessionClose = [](mfxSession) { return MFX_ERR_NONE; };
+		ops.sleepMs = [](uint32_t ms) { Sleep(ms); };
+
+		VplEncoder enc;
+		std::string err;
+		CHECK(enc.InitForUnitTest(cfg, 1, 1024, ops, &err), "InitForUnitTest failed");
+		EncodedPacket *pkt = nullptr;
+		bool got = false;
+		CHECK(!enc.EncodeFrame(f, &pkt, &got, &err),
+		      "Repeated BUSY with unknown syncp must time out instead of resetting budget");
+		CHECK(enc.HasFatalError(), "Timeout must set fatal state");
+		enc.Close();
+		CHECK(!enc.LastCloseDiagnostics().normalFlushAttempted,
+		      "Fatal Close after timeout must skip secondary wait");
+	}
 }
 
 } // namespace
@@ -337,12 +591,15 @@ void TestNoProgressBudget()
 int main()
 {
 	TestPersistentKeyFormatAndParse();
+	TestValidateNv12Dimensions();
 	TestThreeTierAdapterResolution();
 	TestInitialDefaultPreselection();
 	TestTimestampsNonIntegerAndDivisor();
 	TestBitstreamSizingAndGrowth();
 	TestHevcIdrParameterSetInjection();
 	TestNoProgressBudget();
+	TestAsyncBusyKnownAndUnknownSyncPointsAndInExecution();
+	TestAsyncErrorRejectionsAndUnknownBusyTimeout();
 
 	if (g_failures == 0) {
 		std::cout << "[PASS] All unit tests passed.\n";

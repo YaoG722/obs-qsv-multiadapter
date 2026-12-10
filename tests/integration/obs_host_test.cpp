@@ -1,0 +1,461 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Real libobs 33.0.3 host integration test (run with working directory = <obs-portable>/bin/64bit).
+// Verifies:
+//   1. B3 first-run adapter_id materialization + unavailable saved key UI preservation & hard fail
+//   2. Q3 same-process concurrent dual-encode of official obs_qsv11_hevc + obs_qsv_ma_hevc + B1 tail comparison
+//   3. S3 shared-encoder concurrency (2 outputs sharing 1 obs_qsv_ma_hevc; stop 1st -> 2nd continues)
+//   4. Task 4.3 VBR & CQP smoke via real libobs
+//   5. Q2 real frame_rate_divisor=2 (60fps -> 30fps effective, PTS step=2, monotonic DTS)
+//   6. S1 8-bit SDR BGRA->NV12 conversion & 10-bit P010 / HDR PQ rejection
+
+#include <windows.h>
+#include <obs.h>
+
+#include <chrono>
+#include <cstdint>
+#include <cstring>
+#include <iostream>
+#include <mutex>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+int g_failures = 0;
+
+#define TEST_CHECK(cond, msg)                                                              \
+	do {                                                                               \
+		if (!(cond)) {                                                             \
+			std::cerr << "[FAIL] " << __FUNCTION__ << ":" << __LINE__ << " - " \
+				  << (msg) << "\n";                                        \
+			++g_failures;                                                      \
+		}                                                                          \
+	} while (0)
+
+struct PacketRecorder {
+	std::mutex mtx;
+	std::vector<int64_t> ptsList;
+	std::vector<int64_t> dtsList;
+	size_t keyframeCount = 0;
+	size_t totalBytes = 0;
+	bool dtsMonotonic = true;
+	int64_t lastDts = INT64_MIN;
+};
+
+struct TestSinkData {
+	obs_output_t *output = nullptr;
+	PacketRecorder *rec = nullptr;
+};
+
+const char *SinkGetName(void *) { return "qsv_ma_test_sink"; }
+
+void *SinkCreate(obs_data_t *settings, obs_output_t *output)
+{
+	auto *d = new TestSinkData();
+	d->output = output;
+	d->rec = reinterpret_cast<PacketRecorder *>(
+		static_cast<uintptr_t>(obs_data_get_int(settings, "recorder_ptr")));
+	return d;
+}
+
+void SinkDestroy(void *data) { delete static_cast<TestSinkData *>(data); }
+
+bool SinkStart(void *data)
+{
+	auto *d = static_cast<TestSinkData *>(data);
+	if (!obs_output_can_begin_data_capture(d->output, 0))
+		return false;
+	if (!obs_output_initialize_encoders(d->output, 0))
+		return false;
+	return obs_output_begin_data_capture(d->output, 0);
+}
+
+void SinkStop(void *data, uint64_t /*ts*/)
+{
+	auto *d = static_cast<TestSinkData *>(data);
+	obs_output_end_data_capture(d->output);
+}
+
+void SinkEncodedPacket(void *data, struct encoder_packet *packet)
+{
+	auto *d = static_cast<TestSinkData *>(data);
+	if (!d || !d->rec || !packet || packet->type != OBS_ENCODER_VIDEO)
+		return;
+	auto *rec = d->rec;
+	std::lock_guard<std::mutex> lock(rec->mtx);
+	if (!rec->dtsList.empty() && packet->dts <= rec->lastDts)
+		rec->dtsMonotonic = false;
+	rec->lastDts = packet->dts;
+	rec->ptsList.push_back(packet->pts);
+	rec->dtsList.push_back(packet->dts);
+	if (packet->keyframe)
+		++rec->keyframeCount;
+	rec->totalBytes += packet->size;
+}
+
+void RegisterTestSinkOutput()
+{
+	struct obs_output_info info{};
+	info.id = "qsv_ma_test_sink";
+	info.flags = OBS_OUTPUT_VIDEO | OBS_OUTPUT_ENCODED;
+	info.get_name = SinkGetName;
+	info.create = SinkCreate;
+	info.destroy = SinkDestroy;
+	info.start = SinkStart;
+	info.stop = SinkStop;
+	info.encoded_packet = SinkEncodedPacket;
+	obs_register_output(&info);
+}
+
+obs_output_t *CreateSinkForEncoder(const char *name, obs_encoder_t *enc, PacketRecorder *rec)
+{
+	obs_data_t *s = obs_data_create();
+	obs_data_set_int(s, "recorder_ptr", static_cast<long long>(reinterpret_cast<uintptr_t>(rec)));
+	obs_output_t *out = obs_output_create("qsv_ma_test_sink", name, s, nullptr);
+	obs_data_release(s);
+	obs_output_set_video_encoder(out, enc);
+	return out;
+}
+
+void ObsLogHandler(int level, const char *msg, va_list args, void * /*param*/)
+{
+	char buf[2048]{};
+	vsnprintf(buf, sizeof(buf), msg, args);
+	if (std::strstr(buf, "obs-qsv-ma") || level <= LOG_WARNING) {
+		std::cout << "  [OBS:" << level << "] " << buf << "\n";
+	}
+}
+
+bool ResetObsVideo(uint32_t w, uint32_t h, uint32_t fpsNum, uint32_t fpsDen,
+		   enum video_format fmt, enum video_colorspace cs)
+{
+	struct obs_video_info ovi{};
+	ovi.graphics_module = "libobs-d3d11";
+	ovi.fps_num = fpsNum;
+	ovi.fps_den = fpsDen;
+	ovi.base_width = w;
+	ovi.base_height = h;
+	ovi.output_width = w;
+	ovi.output_height = h;
+	ovi.output_format = fmt;
+	ovi.adapter = 0; // Arc B580
+	ovi.gpu_conversion = true;
+	ovi.colorspace = cs;
+	ovi.range = VIDEO_RANGE_PARTIAL;
+	ovi.scale_type = OBS_SCALE_BICUBIC;
+	return obs_reset_video(&ovi) == OBS_VIDEO_SUCCESS;
+}
+
+bool LoadModuleDirect(const char *binPath, const char *dataPath)
+{
+	obs_module_t *mod = nullptr;
+	int rc = obs_open_module(&mod, binPath, dataPath);
+	if (rc != MODULE_SUCCESS || !mod) {
+		std::cerr << "[FAIL] obs_open_module(" << binPath << ") rc=" << rc << "\n";
+		return false;
+	}
+	return obs_init_module(mod);
+}
+
+} // namespace
+
+int main()
+{
+	base_set_log_handler(ObsLogHandler, nullptr);
+
+	TEST_CHECK(obs_startup("zh-CN", nullptr, nullptr), "obs_startup failed");
+	TEST_CHECK(ResetObsVideo(2560, 1440, 60, 1, VIDEO_FORMAT_NV12, VIDEO_CS_709),
+		   "obs_reset_video 1440p60 NV12 failed");
+
+	RegisterTestSinkOutput();
+
+	TEST_CHECK(LoadModuleDirect("../../core/obs-qsv11/obs-qsv11.dll",
+				    "../../core/obs-qsv11/data"),
+		   "Failed to load official obs-qsv11.dll");
+	TEST_CHECK(LoadModuleDirect("../../plugins/obs-qsv-multiadapter/obs-qsv-multiadapter.dll",
+				    "../../plugins/obs-qsv-multiadapter/data"),
+		   "Failed to load obs-qsv-multiadapter.dll");
+	obs_post_load_modules();
+
+	// ---- Test 1: UI First-Run Persistence & Unavailable Saved Key Preservation (B3) ----
+	std::cout << "\n=== Test 1: Adapter Persistence & Unavailable Key Preservation (B3) ===\n";
+	{
+		obs_data_t *freshSettings = obs_encoder_defaults("obs_qsv_ma_hevc");
+		TEST_CHECK(freshSettings != nullptr, "obs_encoder_defaults returned null");
+		TEST_CHECK(!obs_data_has_user_value(freshSettings, "adapter_id"),
+			   "Fresh defaults should not have user value before UI apply");
+
+		obs_properties_t *props = obs_get_encoder_properties("obs_qsv_ma_hevc");
+		obs_properties_apply_settings(props, freshSettings);
+		TEST_CHECK(obs_data_has_user_value(freshSettings, "adapter_id"),
+			   "Applying properties on unset profile must materialize concrete adapter_id");
+		const char *matKey = obs_data_get_string(freshSettings, "adapter_id");
+		std::cout << "  Materialized first-run adapter_id: " << (matKey ? matKey : "(null)")
+			  << "\n";
+		TEST_CHECK(matKey && std::strstr(matKey, "pci:8086:a780:") != nullptr,
+			   "First-run materialized adapter_id should be UHD 770 while OBS renders on B580");
+		obs_properties_destroy(props);
+		obs_data_release(freshSettings);
+
+		const char *fakeKey = "pci:8086:dead:12345678@0000:09:00.0";
+		obs_data_t *badSettings = obs_data_create();
+		obs_data_set_string(badSettings, "adapter_id", fakeKey);
+		obs_properties_t *props2 = obs_get_encoder_properties("obs_qsv_ma_hevc");
+		obs_properties_apply_settings(props2, badSettings);
+
+		const char *afterKey = obs_data_get_string(badSettings, "adapter_id");
+		TEST_CHECK(afterKey && std::strcmp(afterKey, fakeKey) == 0,
+			   "Unavailable saved adapter_id must not be overwritten");
+
+		obs_property_t *adapterProp = obs_properties_get(props2, "adapter_id");
+		bool foundUnavailableLabel = false;
+		const size_t cnt = obs_property_list_item_count(adapterProp);
+		for (size_t i = 0; i < cnt; ++i) {
+			const char *val = obs_property_list_item_string(adapterProp, i);
+			const char *lbl = obs_property_list_item_name(adapterProp, i);
+			if (val && std::strcmp(val, fakeKey) == 0 && lbl &&
+			    (std::strstr(lbl, "不可用") || std::strstr(lbl, "Unavailable"))) {
+				foundUnavailableLabel = true;
+			}
+		}
+		TEST_CHECK(foundUnavailableLabel, "Dropdown must preserve [Unavailable] entry");
+		obs_properties_destroy(props2);
+
+		obs_encoder_t *badEnc =
+			obs_video_encoder_create("obs_qsv_ma_hevc", "test_unavail", badSettings,
+						 nullptr);
+		obs_encoder_set_video(badEnc, obs_get_video());
+		PacketRecorder badRec{};
+		obs_output_t *badOut = CreateSinkForEncoder("sink_unavail", badEnc, &badRec);
+		bool started = obs_output_start(badOut);
+		const char *lastErr = obs_encoder_get_last_error(badEnc);
+		TEST_CHECK(!started && lastErr && std::strlen(lastErr) > 0,
+			   "Unavailable saved GPU must fail with clear obs_encoder_set_last_error");
+		obs_output_release(badOut);
+		obs_encoder_release(badEnc);
+		obs_data_release(badSettings);
+	}
+
+	// ---- Test 2: Concurrent Official obs_qsv11_hevc + obs_qsv_ma_hevc (Q3 & B1 Tail) ----
+	std::cout << "\n=== Test 2: Concurrent Dual Encode (obs_qsv11_hevc + obs_qsv_ma_hevc) ===\n";
+	{
+		obs_data_t *maSettings = obs_data_create();
+		obs_data_set_string(maSettings, "rate_control", "ICQ");
+		obs_data_set_int(maSettings, "icq_quality", 28);
+		obs_data_set_int(maSettings, "keyint_sec", 2);
+		obs_data_set_int(maSettings, "bframes", 2);
+		obs_data_set_string(maSettings, "low_power", "auto");
+
+		obs_data_t *qsvSettings = obs_data_create();
+		obs_data_set_string(qsvSettings, "rate_control", "ICQ");
+		obs_data_set_int(qsvSettings, "icq_quality", 28);
+		obs_data_set_int(qsvSettings, "keyint_sec", 2);
+		obs_data_set_int(qsvSettings, "bframes", 2);
+
+		obs_encoder_t *encMa =
+			obs_video_encoder_create("obs_qsv_ma_hevc", "dual_ma_hevc", maSettings,
+						 nullptr);
+		obs_encoder_t *encOfficial =
+			obs_video_encoder_create("obs_qsv11_hevc", "dual_official_qsv", qsvSettings,
+						 nullptr);
+		obs_encoder_set_video(encMa, obs_get_video());
+		obs_encoder_set_video(encOfficial, obs_get_video());
+
+		PacketRecorder recMa{}, recOfficial{};
+		obs_output_t *outMa = CreateSinkForEncoder("sink_ma", encMa, &recMa);
+		obs_output_t *outOfficial =
+			CreateSinkForEncoder("sink_official", encOfficial, &recOfficial);
+
+		TEST_CHECK(obs_output_start(outOfficial), "Failed to start official obs_qsv11_hevc");
+		TEST_CHECK(obs_output_start(outMa), "Failed to start obs_qsv_ma_hevc concurrently");
+		std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+		obs_output_stop(outMa);
+		obs_output_stop(outOfficial);
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+
+		std::cout << "  obs_qsv_ma_hevc: pkts=" << recMa.ptsList.size()
+			  << ", idr=" << recMa.keyframeCount << ", dtsMono=" << recMa.dtsMonotonic
+			  << ", lastPTS=" << (recMa.ptsList.empty() ? -1 : recMa.ptsList.back())
+			  << "\n";
+		std::cout << "  obs_qsv11_hevc:  pkts=" << recOfficial.ptsList.size()
+			  << ", idr=" << recOfficial.keyframeCount
+			  << ", dtsMono=" << recOfficial.dtsMonotonic
+			  << ", lastPTS="
+			  << (recOfficial.ptsList.empty() ? -1 : recOfficial.ptsList.back()) << "\n";
+
+		TEST_CHECK(recMa.ptsList.size() >= 100 && recMa.dtsMonotonic,
+			   "obs_qsv_ma_hevc dual-encode invalid");
+		TEST_CHECK(recOfficial.ptsList.size() >= 100 && recOfficial.dtsMonotonic,
+			   "obs_qsv11_hevc dual-encode invalid");
+
+		std::set<int64_t> maPtsSet(recMa.ptsList.begin(), recMa.ptsList.end());
+		TEST_CHECK(maPtsSet.size() == recMa.ptsList.size(), "Duplicate PTS in obs_qsv_ma_hevc");
+
+		obs_output_release(outMa);
+		obs_output_release(outOfficial);
+		obs_encoder_release(encMa);
+		obs_encoder_release(encOfficial);
+		obs_data_release(maSettings);
+		obs_data_release(qsvSettings);
+	}
+
+	// ---- Test 3: Shared-Encoder Concurrency (S3) ----
+	std::cout << "\n=== Test 3: Shared-Encoder Concurrency ===\n";
+	{
+		obs_data_t *s = obs_data_create();
+		obs_data_set_string(s, "rate_control", "ICQ");
+		obs_data_set_int(s, "icq_quality", 28);
+		obs_data_set_int(s, "bframes", 2);
+		obs_encoder_t *sharedEnc =
+			obs_video_encoder_create("obs_qsv_ma_hevc", "shared_hevc", s, nullptr);
+		obs_encoder_set_video(sharedEnc, obs_get_video());
+
+		PacketRecorder recA{}, recB{};
+		obs_output_t *outA = CreateSinkForEncoder("sink_rec", sharedEnc, &recA);
+		obs_output_t *outB = CreateSinkForEncoder("sink_rb", sharedEnc, &recB);
+
+		TEST_CHECK(obs_output_start(outA), "Shared output A start failed");
+		TEST_CHECK(obs_output_start(outB), "Shared output B start failed");
+		std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+		obs_output_stop(outA);
+		size_t bBefore = 0;
+		{
+			std::lock_guard<std::mutex> lk(recB.mtx);
+			bBefore = recB.ptsList.size();
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+		obs_output_stop(outB);
+		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+		std::cout << "  Output A pkts=" << recA.ptsList.size()
+			  << " | Output B before A stop=" << bBefore
+			  << ", final=" << recB.ptsList.size() << "\n";
+		TEST_CHECK(recA.ptsList.size() >= 30 && recB.ptsList.size() >= bBefore + 30 &&
+				   recB.dtsMonotonic,
+			   "Stopping first shared output disrupted second output");
+
+		obs_output_release(outA);
+		obs_output_release(outB);
+		obs_encoder_release(sharedEnc);
+		obs_data_release(s);
+	}
+
+	// ---- Test 4: Real frame_rate_divisor = 2 (Q2: 60fps -> 30fps effective, PTS step = 2) ----
+	std::cout << "\n=== Test 4: Real frame_rate_divisor=2 (Q2) ===\n";
+	{
+		obs_data_t *s = obs_data_create();
+		obs_data_set_string(s, "rate_control", "CBR");
+		obs_data_set_int(s, "bitrate", 5000);
+		obs_data_set_int(s, "bframes", 2);
+		obs_encoder_t *enc =
+			obs_video_encoder_create("obs_qsv_ma_hevc", "div2_hevc", s, nullptr);
+		TEST_CHECK(obs_encoder_set_frame_rate_divisor(enc, 2),
+			   "obs_encoder_set_frame_rate_divisor(2) failed");
+		obs_encoder_set_video(enc, obs_get_video());
+		PacketRecorder rec{};
+		obs_output_t *out = CreateSinkForEncoder("sink_div2", enc, &rec);
+		TEST_CHECK(obs_output_start(out), "divisor=2 start failed");
+		std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+		obs_output_stop(out);
+		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+		bool allEvenPts = true;
+		for (int64_t pts : rec.ptsList) {
+			if ((pts % 2) != 0)
+				allEvenPts = false;
+		}
+		std::cout << "  divisor=2 (1.5s @ 30fps eff): pkts=" << rec.ptsList.size()
+			  << ", allEvenPts=" << allEvenPts << ", dtsMono=" << rec.dtsMonotonic
+			  << "\n";
+		TEST_CHECK(rec.ptsList.size() >= 25 && rec.ptsList.size() <= 55 && allEvenPts &&
+				   rec.dtsMonotonic,
+			   "frame_rate_divisor=2 packet rate or PTS stride invalid");
+
+		obs_output_release(out);
+		obs_encoder_release(enc);
+		obs_data_release(s);
+	}
+
+	// ---- Test 5: VBR & CQP Smoke via Real libobs ----
+	std::cout << "\n=== Test 5: Real libobs VBR & CQP Smoke ===\n";
+	for (const char *rc : {"VBR", "CQP"}) {
+		obs_data_t *s = obs_data_create();
+		obs_data_set_string(s, "rate_control", rc);
+		obs_data_set_int(s, "bitrate", 8000);
+		obs_data_set_int(s, "max_bitrate", 12000);
+		obs_data_set_int(s, "cqp", 24);
+		obs_data_set_int(s, "bframes", 2);
+		obs_data_set_string(s, "latency", "low");
+
+		obs_encoder_t *enc = obs_video_encoder_create("obs_qsv_ma_hevc", rc, s, nullptr);
+		obs_encoder_set_video(enc, obs_get_video());
+		PacketRecorder rec{};
+		obs_output_t *out = CreateSinkForEncoder(rc, enc, &rec);
+		TEST_CHECK(obs_output_start(out), std::string("libobs ") + rc + " start failed");
+		std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+		obs_output_stop(out);
+		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+		std::cout << "  " << rc << ": pkts=" << rec.ptsList.size()
+			  << ", bytes=" << rec.totalBytes << ", dtsMono=" << rec.dtsMonotonic
+			  << "\n";
+		TEST_CHECK(rec.ptsList.size() >= 30 && rec.totalBytes > 0 && rec.dtsMonotonic,
+			   std::string("libobs ") + rc + " smoke failed");
+		obs_output_release(out);
+		obs_encoder_release(enc);
+		obs_data_release(s);
+	}
+
+	// ---- Test 6: 8-bit SDR BGRA->NV12 Conversion & 10-bit/HDR Rejection (S1) ----
+	std::cout << "\n=== Test 6: SDR BGRA->NV12 Conversion & P010/HDR Rejection (S1) ===\n";
+	{
+		TEST_CHECK(ResetObsVideo(1280, 720, 60, 1, VIDEO_FORMAT_BGRA, VIDEO_CS_709),
+			   "ResetObsVideo BGRA failed");
+		obs_data_t *s = obs_data_create();
+		obs_data_set_string(s, "rate_control", "CBR");
+		obs_encoder_t *enc =
+			obs_video_encoder_create("obs_qsv_ma_hevc", "bgra_sdr", s, nullptr);
+		obs_encoder_set_video(enc, obs_get_video());
+		PacketRecorder rec{};
+		obs_output_t *out = CreateSinkForEncoder("sink_bgra", enc, &rec);
+		TEST_CHECK(obs_output_start(out), "BGRA SDR start failed");
+		std::this_thread::sleep_for(std::chrono::milliseconds(800));
+		obs_output_stop(out);
+		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+		std::cout << "  BGRA SDR -> NV12: pkts=" << rec.ptsList.size()
+			  << ", bytes=" << rec.totalBytes << "\n";
+		TEST_CHECK(rec.ptsList.size() >= 20 && rec.totalBytes > 0,
+			   "BGRA SDR conversion via get_video_info failed");
+		obs_output_release(out);
+		obs_encoder_release(enc);
+		obs_data_release(s);
+
+		TEST_CHECK(ResetObsVideo(1280, 720, 60, 1, VIDEO_FORMAT_P010, VIDEO_CS_2100_PQ),
+			   "ResetObsVideo P010 PQ failed");
+		obs_data_t *sHdr = obs_data_create();
+		obs_encoder_t *encHdr =
+			obs_video_encoder_create("obs_qsv_ma_hevc", "hdr_reject", sHdr, nullptr);
+		obs_encoder_set_video(encHdr, obs_get_video());
+		PacketRecorder hdrRec{};
+		obs_output_t *outHdr = CreateSinkForEncoder("sink_hdr", encHdr, &hdrRec);
+		bool hdrStarted = obs_output_start(outHdr);
+		const char *hdrErr = obs_encoder_get_last_error(encHdr);
+		TEST_CHECK(!hdrStarted && hdrErr && std::strlen(hdrErr) > 0,
+			   "P010/HDR input must be rejected with clear obs_encoder_set_last_error");
+		obs_output_release(outHdr);
+		obs_encoder_release(encHdr);
+		obs_data_release(sHdr);
+	}
+
+	obs_shutdown();
+	std::cout << "\nobs_shutdown() complete.\n";
+
+	if (g_failures == 0) {
+		std::cout << "[PASS] All real libobs host integration tests passed!\n";
+		return 0;
+	}
+	std::cerr << "[FAIL] " << g_failures << " libobs host integration assertion(s) failed.\n";
+	return 1;
+}

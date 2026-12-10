@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Strict dual-GPU hardware verification suite for obs-qsv-multiadapter P1 backend.
-// Verifies EVERY VPL return code, non-zero DataLength, DTS/PTS invariants, repeat_headers across >=3 GOPs,
-// 25-cycle real-frame encode/close leak check, and dumps raw .h265 bitstreams for independent FFmpeg decode.
+// Covers:
+//   - Physical dual-GPU discovery & IDD exclusion (Task 2.3)
+//   - 25-cycle real-frame WITH-DRAIN and NO-DRAIN (OBS destroy path) handle/memory checks on BOTH GPUs (B2 / Task 3.1)
+//   - Repeated partial-Init failure cleanup verification (B2)
+//   - Full UHD 770 + Arc B580 matrix: 4 RCs, LowPower=Auto/On/Off (Q2), ultra-low/low/normal, bframes=0/2/3,
+//     59.94 fps + scaled 1600x900, 3+ GOP repeat_headers + standalone 2nd/3rd IDR tails, fatal fast close + restart.
 
 #include "vpl-encoder.hpp"
 #include "vpl-runtime.hpp"
@@ -114,7 +118,6 @@ NalSummary InspectHevcPacketNals(const std::vector<uint8_t> &pkt)
 		}
 	}
 
-	// Verify canonical ordering among AUD/VPS/SPS/PPS if present before slice
 	int lastRank = -1;
 	for (uint8_t t : types) {
 		int rank = -1;
@@ -205,8 +208,10 @@ EncodeCaseResult RunEncodeCase(const std::string &caseName, const AdapterInfo &a
 	}
 
 	enc.Close();
+	const auto diag = enc.LastCloseDiagnostics();
+	HW_CHECK(diag.encodeCloseStatus == MFX_ERR_NONE && diag.sessionCloseStatus == MFX_ERR_NONE,
+		 caseName + ": Close reported non-MFX_ERR_NONE");
 
-	// Strict packet invariants: exact frame count, non-zero bytes, monotonic decode-order DTS, 1:1 PTS
 	HW_CHECK(res.allPackets.size() == numFrames,
 		 caseName + ": expected " + std::to_string(numFrames) + " packets, got " +
 			 std::to_string(res.allPackets.size()));
@@ -219,9 +224,7 @@ EncodeCaseResult RunEncodeCase(const std::string &caseName, const AdapterInfo &a
 		HW_CHECK(!p.data.empty(), caseName + ": packet " + std::to_string(i) + " empty");
 		if (!first) {
 			HW_CHECK(p.dts > prevDts,
-				 caseName + ": non-monotonic DTS at pkt " + std::to_string(i) +
-					 " (" + std::to_string(prevDts) + " -> " +
-					 std::to_string(p.dts) + ")");
+				 caseName + ": non-monotonic DTS at pkt " + std::to_string(i));
 		}
 		first = false;
 		prevDts = p.dts;
@@ -234,7 +237,6 @@ EncodeCaseResult RunEncodeCase(const std::string &caseName, const AdapterInfo &a
 	HW_CHECK(seenPts == expectedPts,
 		 caseName + ": output PTS set does not match input PTS set 1:1");
 
-	// Dump Annex-B stream for independent software FFmpeg HEVC decoding
 	if (!dumpDir.empty()) {
 		std::filesystem::create_directories(dumpDir);
 		std::ofstream ofs(dumpDir / (caseName + ".h265"), std::ios::binary);
@@ -257,6 +259,65 @@ EncodeCaseResult RunEncodeCase(const std::string &caseName, const AdapterInfo &a
 		  << " | Async=" << res.negotiated.asyncDepth
 		  << " | IDRInt=" << res.negotiated.idrInterval << "\n";
 	return res;
+}
+
+void RunDirectCloseSoak(const std::string &label, const AdapterInfo &adapter,
+			const EncoderConfig &cfg, int totalCycles, bool callExplicitDrain)
+{
+	std::vector<uint8_t> yBuf, uvBuf;
+	FillSyntheticNv12(yBuf, uvBuf, cfg.width, cfg.height, cfg.width, cfg.width, 0);
+
+	ProcessMetrics warm{};
+	ProcessMetrics end{};
+	for (int c = 1; c <= totalCycles; ++c) {
+		VplEncoder enc;
+		std::string err;
+		HW_CHECK(enc.Init(adapter, cfg, &err),
+			 label + " cycle " + std::to_string(c) + " Init failed: " + err);
+		std::vector<EncodedPacket> pkts;
+		for (uint32_t f = 0; f < 15; ++f) {
+			RawNv12Frame rf{yBuf.data(), cfg.width, uvBuf.data(), cfg.width,
+					static_cast<int64_t>(f)};
+			EncodedPacket *outP = nullptr;
+			bool got = false;
+			HW_CHECK(enc.EncodeFrame(rf, &outP, &got, &err),
+				 label + " EncodeFrame failed: " + err);
+			if (got && outP) {
+				HW_CHECK(!outP->data.empty(), label + " empty packet");
+				pkts.push_back(*outP);
+			}
+		}
+		if (callExplicitDrain) {
+			HW_CHECK(enc.Drain(pkts, &err), label + " Drain failed: " + err);
+			HW_CHECK(pkts.size() == 15, label + " expected 15 drained packets");
+		}
+		enc.Close();
+		const auto diag = enc.LastCloseDiagnostics();
+		HW_CHECK(diag.reachedMoreData && diag.unfinishedInFlight == 0 &&
+				 diag.encodeCloseStatus == MFX_ERR_NONE &&
+				 diag.sessionCloseStatus == MFX_ERR_NONE,
+			 label + " Close diagnostics incomplete on cycle " + std::to_string(c));
+
+		if (c == 5) {
+			Sleep(50);
+			warm = SampleMetrics();
+		}
+		if (c == totalCycles) {
+			Sleep(50);
+			end = SampleMetrics();
+		}
+	}
+
+	const int hDelta = static_cast<int>(end.handles) - static_cast<int>(warm.handles);
+	const int mDelta = static_cast<int>(end.privateBytesMB) - static_cast<int>(warm.privateBytesMB);
+	std::cout << "  [SOAK] " << label << " (" << totalCycles << " cyc, "
+		  << (callExplicitDrain ? "WITH-DRAIN" : "NO-DRAIN/OBS-destroy")
+		  << "): c5=" << warm.handles << " -> c" << totalCycles << "=" << end.handles
+		  << " (handle_delta=" << hDelta << ", mem_delta=" << mDelta << "MB)\n";
+	HW_CHECK(hDelta <= 4, label + ": handle count grew during direct-close soak");
+	HW_CHECK(mDelta <= 64, label + ": private memory grew unboundedly");
+	HW_CHECK(VplRuntime::Instance().ActiveSessionCount() == 0,
+		 label + ": active session count must be 0 after soak");
 }
 
 } // namespace
@@ -296,7 +357,6 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
-	// Verify initial preselection when OBS renders on B580 picks UHD 770
 	{
 		std::string reason;
 		auto def = SelectInitialDefaultAdapter(adapters, CodecKind::HEVC, b580->luid, &reason);
@@ -305,73 +365,70 @@ int main(int argc, char **argv)
 		std::cout << "  Preselection (OBS on B580): " << reason << "\n";
 	}
 
-	// ---- Task 3.1: >= 25 Real-Frame Encode/Close Leak Soak ----
-	std::cout << "\n=== Task 3.1: 25-Cycle Real-Frame Encode/Close Lifecycle Soak (UHD 770) ===\n";
+	// ---- B2 / Task 3.1: Real NO-DRAIN (OBS destroy) & WITH-DRAIN 25-Cycle Soaks on BOTH GPUs ----
+	std::cout << "\n=== B2 / Task 3.1: Dual-GPU NO-DRAIN (OBS destroy) & WITH-DRAIN 25-Cycle Soaks ===\n";
 	{
-		EncoderConfig soakCfg{};
-		soakCfg.width = 1280;
-		soakCfg.height = 720;
-		soakCfg.fpsNum = 60;
-		soakCfg.fpsDen = 1;
-		soakCfg.rateControl = RateControlMode::ICQ;
-		soakCfg.icqQuality = 28;
-		soakCfg.bframes = 2;
-		soakCfg.lowPower = LowPowerMode::Auto;
+		EncoderConfig icqCfg{};
+		icqCfg.width = 1280;
+		icqCfg.height = 720;
+		icqCfg.fpsNum = 60;
+		icqCfg.fpsDen = 1;
+		icqCfg.rateControl = RateControlMode::ICQ;
+		icqCfg.icqQuality = 28;
+		icqCfg.bframes = 2;
+		icqCfg.lowPower = LowPowerMode::Auto;
 
-		std::vector<uint8_t> yBuf, uvBuf;
-		FillSyntheticNv12(yBuf, uvBuf, soakCfg.width, soakCfg.height, soakCfg.width,
-				  soakCfg.width, 0);
+		RunDirectCloseSoak("UHD770_ICQ_B2_WithDrain", *uhd, icqCfg, 25, true);
+		RunDirectCloseSoak("UHD770_ICQ_B2_NoDrain", *uhd, icqCfg, 25, false);
+		RunDirectCloseSoak("ArcB580_ICQ_B2_NoDrain", *b580, icqCfg, 25, false);
 
-		ProcessMetrics warmupMetrics{};
-		ProcessMetrics finalMetrics{};
-		for (int cycle = 1; cycle <= 25; ++cycle) {
-			VplEncoder enc;
-			std::string cErr;
-			HW_CHECK(enc.Init(*uhd, soakCfg, &cErr),
-				 "Soak cycle " + std::to_string(cycle) + " Init failed: " + cErr);
-			std::vector<EncodedPacket> pkts;
-			for (uint32_t f = 0; f < 15; ++f) {
-				RawNv12Frame rf{yBuf.data(), soakCfg.width, uvBuf.data(),
-						soakCfg.width, static_cast<int64_t>(f)};
-				EncodedPacket *outP = nullptr;
-				bool got = false;
-				HW_CHECK(enc.EncodeFrame(rf, &outP, &got, &cErr),
-					 "Soak EncodeFrame failed: " + cErr);
-				if (got && outP) {
-					HW_CHECK(!outP->data.empty(), "Soak packet empty");
-					pkts.push_back(*outP);
-				}
-			}
-			HW_CHECK(enc.Drain(pkts, &cErr), "Soak Drain failed: " + cErr);
-			HW_CHECK(pkts.size() == 15, "Soak expected 15 packets");
-			enc.Close();
-
-			if (cycle == 5 || cycle == 15 || cycle == 25) {
-				Sleep(50);
-				auto m = SampleMetrics();
-				std::cout << "  Cycle " << cycle << ": handles=" << m.handles
-					  << ", privateMB=" << m.privateBytesMB << "\n";
-				if (cycle == 5)
-					warmupMetrics = m;
-				if (cycle == 25)
-					finalMetrics = m;
-			}
-		}
-		// Allow small OS runtime noise (<= 20 handles across 20 post-warmup cycles; leak was +12/cycle = +240)
-		const int handleDelta =
-			static_cast<int>(finalMetrics.handles) - static_cast<int>(warmupMetrics.handles);
-		const int memDeltaMB = static_cast<int>(finalMetrics.privateBytesMB) -
-				       static_cast<int>(warmupMetrics.privateBytesMB);
-		std::cout << "  Post-warmup delta (cycle 5 -> 25): handles=" << handleDelta
-			  << ", privateMB=" << memDeltaMB << "\n";
-		HW_CHECK(handleDelta <= 20, "Handle count grew unboundedly during 25-cycle soak");
-		HW_CHECK(memDeltaMB <= 64, "Private memory grew unboundedly during 25-cycle soak");
+		EncoderConfig b580CbrLa{};
+		b580CbrLa.width = 1280;
+		b580CbrLa.height = 720;
+		b580CbrLa.fpsNum = 60;
+		b580CbrLa.fpsDen = 1;
+		b580CbrLa.rateControl = RateControlMode::CBR;
+		b580CbrLa.targetBitrateKbps = 5000;
+		b580CbrLa.bframes = 3;
+		b580CbrLa.latency = LatencyMode::Normal;
+		b580CbrLa.lowPower = LowPowerMode::Auto;
+		RunDirectCloseSoak("ArcB580_CBR_LAFallback_NoDrain", *b580, b580CbrLa, 25, false);
 	}
 
-	// ---- Task 3.4: Strict Dual-GPU Verification Matrix ----
+	// ---- B2: Repeated Partial-Init Failure Cleanup Verification ----
+	std::cout << "\n=== B2: Repeated Partial-Init Failure Cleanup (20 cycles) ===\n";
+	{
+		ProcessMetrics hBefore{}, hAfter{};
+		for (int c = 1; c <= 20; ++c) {
+			EncoderConfig badCfg{};
+			badCfg.width = 1281; // Odd NV12 width -> fails after D3D11 + VPL session creation!
+			badCfg.height = 720;
+			badCfg.fpsNum = 60;
+			badCfg.fpsDen = 1;
+			VplEncoder enc;
+			std::string fErr;
+			HW_CHECK(!enc.Init(*uhd, badCfg, &fErr),
+				 "Odd NV12 dimension Init must fail cleanly");
+			if (c == 5) {
+				Sleep(30);
+				hBefore = SampleMetrics();
+			}
+			if (c == 20) {
+				Sleep(30);
+				hAfter = SampleMetrics();
+			}
+		}
+		const int delta = static_cast<int>(hAfter.handles) - static_cast<int>(hBefore.handles);
+		std::cout << "  Partial-Init cleanup (c5 -> c20): handles=" << hBefore.handles << " -> "
+			  << hAfter.handles << " (delta=" << delta
+			  << "), activeSessions=" << VplRuntime::Instance().ActiveSessionCount() << "\n";
+		HW_CHECK(delta <= 2 && VplRuntime::Instance().ActiveSessionCount() == 0,
+			 "Partial-Init failure leaked handles or activeSessionCount");
+	}
+
+	// ---- Task 3.4: Strict Dual-GPU Verification Matrix (including Q2 LowPower=Off) ----
 	std::cout << "\n=== Task 3.4: Strict Dual-GPU Backend Verification Matrix ===\n";
 
-	// 1. UHD 770 Default CBR + LowPower=Auto + Latency=Normal + B=3
 	{
 		EncoderConfig cfg{};
 		cfg.width = 1920;
@@ -387,7 +444,6 @@ int main(int argc, char **argv)
 		HW_CHECK(r.ok && r.negotiated.idrInterval == 1, "UHD default CBR failed");
 	}
 
-	// 2. UHD 770 VBR + Latency=Low + B=2
 	{
 		EncoderConfig cfg{};
 		cfg.width = 1920;
@@ -403,7 +459,6 @@ int main(int argc, char **argv)
 		RunEncodeCase("uhd_vbr_low_b2", *uhd, cfg, 40, dumpDir);
 	}
 
-	// 3. UHD 770 CQP + Ultra-Low (AsyncDepth=1) + B=0
 	{
 		EncoderConfig cfg{};
 		cfg.width = 1920;
@@ -420,7 +475,6 @@ int main(int argc, char **argv)
 			 "Ultra-low latency must negotiate AsyncDepth==1");
 	}
 
-	// 4. UHD 770 ICQ 1440p60 (user's target recording workload)
 	{
 		EncoderConfig cfg{};
 		cfg.width = 2560;
@@ -436,7 +490,24 @@ int main(int argc, char **argv)
 		RunEncodeCase("uhd_icq28_1440p60", *uhd, cfg, 60, dumpDir);
 	}
 
-	// 5. Arc B580 Default CBR + LowPower=Auto + Latency=Normal (verifies CBR+LA bounded fallback!)
+	// Q2: Real hardware LowPower=Off (VME on UHD 770; driver override warning on Arc B580)
+	{
+		EncoderConfig cfg{};
+		cfg.width = 1280;
+		cfg.height = 720;
+		cfg.fpsNum = 60;
+		cfg.fpsDen = 1;
+		cfg.rateControl = RateControlMode::ICQ;
+		cfg.icqQuality = 28;
+		cfg.bframes = 2;
+		cfg.lowPower = LowPowerMode::Off;
+		auto rUhd = RunEncodeCase("uhd_lowpower_off_vme", *uhd, cfg, 30, dumpDir);
+		HW_CHECK(rUhd.ok && rUhd.negotiated.lowPower == MFX_CODINGOPTION_OFF,
+			 "UHD 770 LowPower=Off should negotiate OFF (VME)");
+		auto rB580 = RunEncodeCase("b580_lowpower_off_override", *b580, cfg, 30, dumpDir);
+		HW_CHECK(rB580.ok, "B580 LowPower=Off should continue cleanly if driver overrides");
+	}
+
 	{
 		EncoderConfig cfg{};
 		cfg.width = 1920;
@@ -451,7 +522,6 @@ int main(int argc, char **argv)
 		RunEncodeCase("b580_cbr_default_la_fallback", *b580, cfg, 45, dumpDir);
 	}
 
-	// 6. Arc B580 VBR, CQP, ICQ
 	{
 		EncoderConfig cfg{};
 		cfg.width = 1920;
@@ -480,7 +550,6 @@ int main(int argc, char **argv)
 		RunEncodeCase("b580_icq28", *b580, cfg, 30, dumpDir);
 	}
 
-	// 7. Non-integer FPS (59.94 = 60000/1001) + Scaled non-16-multiple resolution (1600x900) + B=3
 	{
 		EncoderConfig cfg{};
 		cfg.width = 1600;
@@ -497,7 +566,6 @@ int main(int argc, char **argv)
 			 "B=3 at 59.94 fps should produce negative initial DTS");
 	}
 
-	// 8. repeat_headers=true across >= 3 GOPs + standalone decode from 2nd & 3rd IDR!
 	{
 		EncoderConfig cfg{};
 		cfg.width = 1280;
@@ -506,7 +574,7 @@ int main(int argc, char **argv)
 		cfg.fpsDen = 1;
 		cfg.rateControl = RateControlMode::CBR;
 		cfg.targetBitrateKbps = 4000;
-		cfg.keyintSec = 1; // 30 frames/GOP => 100 frames yields 4 IDRs (0, 30, 60, 90)
+		cfg.keyintSec = 1;
 		cfg.bframes = 2;
 		cfg.latency = LatencyMode::Low;
 		cfg.repeatHeaders = true;
@@ -520,18 +588,10 @@ int main(int argc, char **argv)
 				idrIndices.push_back(i);
 				const auto nal = InspectHevcPacketNals(r.allPackets[i].data);
 				HW_CHECK(nal.vpsCount == 1 && nal.spsCount == 1 && nal.ppsCount == 1,
-					 "IDR pkt " + std::to_string(i) +
-						 " must have exactly 1 VPS/SPS/PPS (got " +
-						 std::to_string(nal.vpsCount) + "/" +
-						 std::to_string(nal.spsCount) + "/" +
-						 std::to_string(nal.ppsCount) + ")");
-				HW_CHECK(nal.orderValid,
-					 "IDR pkt " + std::to_string(i) +
-						 " violated AUD->VPS->SPS->PPS NAL order");
+					 "IDR pkt must have exact 1 VPS/SPS/PPS");
+				HW_CHECK(nal.orderValid, "IDR pkt violated AUD->VPS->SPS->PPS order");
 			}
 		}
-
-		// Write standalone tail bitstreams starting at 2nd and 3rd IDR (NO extra_data prepended!)
 		if (idrIndices.size() >= 3) {
 			for (size_t k : {size_t(1), size_t(2)}) {
 				std::ofstream ofs(dumpDir / ("uhd_repeat_headers_from_idr" +
@@ -547,7 +607,6 @@ int main(int argc, char **argv)
 		}
 	}
 
-	// 9. Fatal-error fast teardown + clean restart
 	std::cout << "\n=== Fatal Fast-Teardown & Clean Restart Verification ===\n";
 	{
 		EncoderConfig cfg{};
@@ -570,8 +629,7 @@ int main(int argc, char **argv)
 			bool got = false;
 			HW_CHECK(enc.EncodeFrame(f, &p, &got, &err), "Pre-fatal encode failed");
 		}
-		enc.SimulateFatalStateForTest("simulated device lost");
-		// Subsequent EncodeFrame must fail immediately without touching GPU
+		enc.SimulateFatalStateForTest("simulated fatal error");
 		{
 			RawNv12Frame f{yBuf.data(), cfg.width, uvBuf.data(), cfg.width, 5};
 			EncodedPacket *p = nullptr;
@@ -585,17 +643,19 @@ int main(int argc, char **argv)
 		const auto closeMs = std::chrono::duration_cast<std::chrono::milliseconds>(
 					     std::chrono::steady_clock::now() - t0)
 					     .count();
-		std::cout << "  Fatal Close() elapsed: " << closeMs << " ms\n";
-		HW_CHECK(closeMs < 2000, "Fatal Close() must skip secondary 60s wait");
+		std::cout << "  Fatal Close() elapsed: " << closeMs
+			  << " ms (normalFlushAttempted="
+			  << enc.LastCloseDiagnostics().normalFlushAttempted << ")\n";
+		HW_CHECK(closeMs < 2000 && !enc.LastCloseDiagnostics().normalFlushAttempted,
+			 "Fatal Close() must skip flush and secondary wait");
 
-		// Fresh encoder restarts cleanly on the same GPU
 		RunEncodeCase("uhd_post_fatal_restart", *uhd, cfg, 20, dumpDir);
 	}
 
 	VplRuntime::Instance().Shutdown();
 
 	if (g_failures == 0) {
-		std::cout << "\n[PASS] All dual-GPU hardware matrix tests passed!\n";
+		std::cout << "\n[PASS] All dual-GPU hardware matrix & NO-DRAIN soak tests passed!\n";
 		return 0;
 	}
 	std::cerr << "\n[FAIL] " << g_failures << " hardware matrix assertion(s) failed.\n";
