@@ -2,12 +2,19 @@
 
 ## Context
 
-P1 实验性 HEVC 基线固定于 `14202ec1b6c473fa84cfc244cf6570c33e1eacb3`。源码评估、二进制指纹及实验协议见[研究报告](../../../docs/research/06-p1.1-architecture-assessment.md)。
+P1 functional behavior is accepted and archived. The P1 source baseline is `14202ec1b6c473fa84cfc244cf6570c33e1eacb3`; the optimized Release build and prior hardware/Portable OBS evidence are recorded in [the P1.1 research report](../../../docs/research/06-p1.1-architecture-assessment.md). The current phase is engineering improvement, not only architecture research or performance-plan design.
 
 ## Decisions
 
-- 保留 P1 历史 Portable DLL 与 P1 源码 commit 作为功能/二进制对照，同时将使用正常 MSVC Release defaults 编译的未修改 P1 源码 DLL 作为新的优化型软件基线。两者分别记录 SHA-256，任何测试须注明实际加载的产物。
-- 五组实验复用相同场景、驱动、HAGS 和采集配置。先量化采集工具与运行间噪声，再比较整机收益。细分 map/copy/sync 的仪表版本单独测量。
-- 3DMark Time Spy 只作为经维护者确认后的短时可重复预演负载。先验证游戏进程采样、OBS capture 路径及 GPU 归属，单个配对 block 不能用于宣称性能收益。
-- 先用故障注入核对三个异步入口的不同策略，再独立提议最小共享原语。编码器用户契约沿用 P1 三份正式规范，因此采用 skip_specs。
-- 评审本方案后由维护者决定实验与实现范围。实际游戏、画质和连续回放测量结果另行提交。
+- Keep P1 formal specs as the functional contract. Prefer changes that preserve that contract and can be verified through source-level invariants, unit tests, reproducible builds, fault injection, or isolated integration tests.
+- Make local changes when their maintenance or correctness value is clear and their risk is proportional to the verification available. Do not require full game/system benchmarks for behavior-preserving cleanup or test/build infrastructure work.
+- Do not extract a general codec framework before a second codec or pixel format establishes real shared contracts. Keep codec-specific negotiation, metadata, and bitstream handling explicit.
+- Keep the single module-level filtered VPL loader, LUID-based device binding, per-instance D3D11/session ownership, internal VPL surfaces, and distinct Encode/Drain/Destroy semantics. Existing P1 hardware and lifecycle evidence support these boundaries.
+- Treat the CBR soak and previous resource lifecycle experiments as sufficient for the bounded current conclusion: no persistent growth requiring a development block was observed. Repeat resource experiments only for new anomalous evidence or a modification that exercises the affected lifecycle.
+- Repairing the real-libobs host harness is worthwhile maintenance but is lower priority than independently verifiable engineering improvements. Its existing failure occurs before plugin loading, so it is not evidence of a plugin defect.
+- Defer high-impact behavior, state-machine, transfer-path, or other major architecture changes when benefit and regression risk require real workload evidence or a project-level tradeoff. Prepare a bounded proposal and validation method before implementing those changes.
+- Whole-machine game/3DMark measurements are optional and user-coordinated. HAGS remains enabled; experiments and Portable OBS stay under `_sandbox/`.
+
+## Verification approach
+
+Use the optimized `windows-release` preset as the repeatable software baseline. Register tests that are deterministic and safe for CTest, including Python verifier unit tests under optimized interpreter mode. Keep hardware matrix, media validation, and Portable OBS E2E as explicit environment-dependent steps. For each source change, run the narrow tests that exercise its contract, then Release build, CTest, strict OpenSpec validation, and diff checks as appropriate. Do not interpret test success as proof beyond the assertions and conditions actually covered.

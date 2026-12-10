@@ -2,7 +2,7 @@
 
 Standalone **OBS Studio 33+** hardware video encoder plugin for **Windows x64** that enables explicit, reliable Intel Quick Sync Video (QSV) GPU selection in multi-adapter Intel systems (e.g., Intel Arc dGPU rendering games & OBS + Intel UHD iGPU handling video encoding) using the modern **Intel VPL 2.x** API.
 
-> **Project status** — P1 HEVC SDR NV12 is implemented, verified on isolated Portable OBS 33.0.3, and formally archived. The merged `main` branch is the immutable P1 source baseline. P1.1 architecture assessment and controlled performance-baseline planning are in progress in [PR #2](https://github.com/YaoG722/obs-qsv-multiadapter/pull/2).
+> **Project status** — P1 HEVC SDR NV12 is implemented, verified on isolated Portable OBS 33.0.3, and formally archived. The merged `main` branch is the immutable P1 source baseline. P1.1 engineering improvements and targeted regression verification are in progress in [PR #2](https://github.com/YaoG722/obs-qsv-multiadapter/pull/2).
 
 ## Design Goals
 
