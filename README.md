@@ -2,15 +2,15 @@
 
 Standalone **OBS Studio 33+** hardware video encoder plugin for **Windows x64** that enables explicit, reliable Intel Quick Sync Video (QSV) GPU selection in multi-adapter Intel systems (e.g., Intel Arc dGPU rendering games & OBS + Intel UHD iGPU handling video encoding) using the modern **Intel VPL 2.x** API.
 
-> **Project Status**: **P1 (`obs_qsv_ma_hevc`, HEVC SDR NV12) implementation and isolated Portable OBS 33.0.3 verification are complete** (Draft PR #1 ready for code review; P1.5 and P3 real-game benchmarking follow after P1 review).
+> **Project status** — P1 HEVC SDR NV12 is implemented and tested on Portable OBS 33.0.3. Draft PR #1 includes the independent-review revisions and awaits independent re-review and the maintainer’s archive/merge decision.
 
 ## Design Goals
 
 - **Independent & Coexisting**: Installed as a standalone OBS 33+ plugin (`obs-qsv-multiadapter`, encoder ID `obs_qsv_ma_hevc`); coexists cleanly alongside official `obs-qsv11` (including same-process dual concurrent encoding) without modifying `libobs` or maintaining an OBS fork.
 - **Reliable Multi-Adapter Selection**: Enumerates real Intel VPL 2.x hardware implementations via `mfxExtendedDeviceId.DeviceLUID`, cross-joined to DXGI adapters and deduplicated by physical LUID (filtering virtual display duplicates and software adapters). Persists hardware identity via `Vendor:Device:SubSys + PCI BDF` with strict three-tier deterministic resolution, and **never** silently falls back to another GPU model.
-- **Modern VPL 2.x Backend**: Uses `MFX_IOPATTERN_IN_VIDEO_MEMORY` with VPL internal surface allocation (`MFXMemory_GetSurfaceForEncode` + `FrameInterface->Map/Unmap/Release`)—eliminating legacy external D3D11 allocators and delivering ~28 ms encoder startup and 2.2 ms median 1440p60 encode time on UHD 770 VDENC.
-- **Leak-Free Lifecycle**: Module-lifetime fixed-filter `mfxLoader` + per-encoder-instance `ID3D11Device` and `mfxSession` with bounded normal-close flush and fast fatal teardown—verified to contribute `0` handles/cycle in 25-cycle backend soaks and 52-cycle Portable OBS 33.0.3 Replay Buffer soaks.
-- **Workflow Preservation**: Preserves native OBS Game Capture, 4-track audio, `hybrid_mp4` Recording (`mp4_output`), Replay Buffer (`replay_buffer`), and shared-encoder concurrency with HAGS enabled.
+- **Modern VPL 2.x Backend**: Uses `MFX_IOPATTERN_IN_VIDEO_MEMORY` with VPL internal surface allocation (`MFXMemory_GetSurfaceForEncode` + `FrameInterface->Map/Unmap/Release`)—eliminating legacy external D3D11 allocators and measuring ~28 ms encoder startup and a 2.2 ms median encode callback in the local static-source 1440p60 test on UHD 770 VDENC.
+- **Resource lifecycle** — A module-lifetime loader and per-instance D3D11 device/session support repeated starts. Local 25-cycle backend tests showed stable handle counts. Two 52-cycle Portable comparisons found no measurable sustained handle growth above the official x264 replay baseline within their observation windows.
+- **Workflow Preservation**: Uses the native OBS capture pipeline. Portable static-source tests verified 4-track audio, `hybrid_mp4` Recording (`mp4_output`), Replay Buffer (`replay_buffer`), and shared-encoder concurrency with HAGS enabled.
 
 ## Repository Structure
 

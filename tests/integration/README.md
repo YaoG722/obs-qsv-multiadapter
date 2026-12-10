@@ -29,7 +29,7 @@ Exit code `0` = PASS. Covers persistent key parsing, NV12 dimension validation &
 .\_sandbox\build\qsv_ma_hw_tests.exe --b580-mem-soak 80
 ```
 - Default mode covers physical dual-GPU discovery, 25-cycle real-frame `WITH-DRAIN` and `NO-DRAIN` (OBS destroy path) soaks on both UHD 770 and Arc B580 (including CBR+LA fallback), 20-cycle partial-Init cleanup, all 4 RCs, `LowPower=Auto/On/Off`, `bframes=0/2/3`, `latency=ultra-low/low/normal`, `59.94 fps` + `1600x900`, 3+ GOP `repeat_headers` + standalone 2nd/3rd IDR tails, and simulated fatal fast teardown + restart. Independently software-decode every dumped `.h265` with `ffmpeg -v error -xerror -f hevc -i <file> -f null -`.
-- `--b580-mem-soak 80` runs a dedicated standalone 80-cycle Arc B580 ICQ `NO-DRAIN` soak with equal `+5s`/`+15s` idle rest at warmup (`c5`) and end (`c80`) plus intermediate samples every 10 cycles.
+- `--b580-mem-soak 80` runs a dedicated standalone 80-cycle Arc B580 ICQ `NO-DRAIN` soak with equal `+5s`/`+15s` idle rest at warmup (`c5`) and end (`c80`) plus intermediate samples every 10 cycles. A successful exit confirms encoding, teardown and sampling completed. The reported resource deltas are observations requiring interpretation.
 
 ### 3. Real `libobs` 33.0.3 Host Coexistence & Pure `libobs` Attribution
 Run from `_sandbox/obs-portable/bin/64bit/` (or `_sandbox/obs-clean/bin/64bit/` for pure `libobs`, copying `qsv_ma_obs_host_test.exe` temporarily next to `obs.dll` and deleting the copy afterward):
@@ -57,3 +57,10 @@ python tests\integration\run_portable_obs_suite.py --mode clean-manual-gui --cyc
 - `--mode b1-soak50`: Clean-room 52-cycle comparison between pristine `_sandbox/obs-clean/` (`obs_x264`, zero plugin) and `_sandbox/obs-portable/` (`obs_qsv_ma_hevc` UHD 770) with per-cycle CSVs, per-object-type handle diffs, and primary acceptance checked after equal `+15s` rest.
 - `--mode qsv11-normal`: Normal-interval check (`2.5s` active + `2.0s` stop rest + `+15s` final rest) on pristine `_sandbox/obs-clean/` using official `obs_qsv11_hevc`.
 - `--mode clean-manual-gui`: Launches pristine `_sandbox/obs-clean/` with `obs-websocket` explicitly **disabled** (`server_enabled=false`), zero plugins/scripts, and samples per-object-type handles across manual native GUI Replay Buffer clicks.
+
+
+### Independent-review regressions
+
+Run `python -B -O tests/integration/test_portable_verifier.py` for the combined HTTP/Hello read, optimization-safe checks and fourth-audio-track negative fixtures. The E2E runner validates packet timestamps on every expected track, decodes every track and compares each audio duration to video.
+
+To repeat the first-selection GUI check, start a fresh sandbox Portable advanced-output profile with x264 recording and no saved adapter key. In Settings → Output → Recording select the multi-adapter HEVC encoder, leave the GPU preselection untouched and click OK. Inspect the profile’s `recordEncoder.json`, restart the same profile, record, and compare the saved PCI key with the binding log. Stop recording before closing OBS.
