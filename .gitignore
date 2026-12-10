@@ -37,7 +37,9 @@ CMakeUserPresets.json
 *.etl
 *.csv
 
-# IDE, OS, and local environment / logs
+# IDE, OS, Python cache, and local environment / logs
+__pycache__/
+*.pyc
 .vs/
 .vscode/
 .idea/

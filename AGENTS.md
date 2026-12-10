@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Concise, durable engineering rules for agents working in `obs-qsv-multiadapter`. (OpenSpec and global skill playbooks are maintained externally and are not duplicated here.)
+Concise, durable engineering rules for agents working in `obs-qsv-multiadapter`. Formal functional contracts, detailed state machines, and verification matrices live in `openspec/`; empirical evidence lives in `docs/research/`.
 
 ## 1. Scope & Non-Negotiable Constraints
 
@@ -9,21 +9,18 @@ Concise, durable engineering rules for agents working in `obs-qsv-multiadapter`.
 - **Isolation**: Never modify the user's daily OBS installation (`C:\Program Files\obs-studio`), user configs (`%APPDATA%\obs-studio`), global plugins (`%ProgramData%\obs-studio\plugins`), or GPU drivers. Use `_sandbox/` inside this workspace for Portable OBS testing and build dependencies.
 - **Coexistence**: Keep unique module ID, encoder IDs, locale keys, and log prefix so official `obs-qsv11` remains untouched and usable alongside this plugin.
 
-## 2. Verified Architecture Invariants
+## 2. Durable Architecture Invariants
 
-Keep these hardware-proven invariants unless new empirical evidence supersedes them:
+Keep these hardware-proven invariants unless new empirical evidence supersedes them (see active OpenSpec `design.md` and `specs/` for exact parameter contracts, error state machines, and timeout budgets):
 
 - **VPL Loader & Device Lifecycle**:
-  - Maintain a **single module-level `mfxLoader`** configured once with fixed general filters (`IMPL_TYPE_HARDWARE`, `VendorID=0x8086`, `AccelerationMode=VIA_D3D11`). Never mutate config filters after initialization (VPL config filters are cumulative). Serialize `MFXCreateSession(loader, implIdx, ...)` with a mutex and unload only in `obs_module_unload()`.
-  - Own **`ID3D11Device` + `ID3D11DeviceContext` + `mfxSession` per encoder instance**, torn down strictly in order: drain -> `MFXVideoENCODE_Close` -> `MFXClose` -> release D3D11 context & device. (Avoids both Intel driver DLL-reload handle leaks and D3D11-reuse private memory growth.)
+  - Maintain a **single module-level `mfxLoader`** configured once with fixed general filters (`IMPL_TYPE_HARDWARE`, `VendorID=0x8086`, `AccelerationMode=VIA_D3D11`). Never mutate config filters after initialization (VPL config filters are cumulative). Synchronize enumeration and `MFXCreateSession(loader, implIdx, ...)` with a mutex and unload only in `obs_module_unload()`.
+  - Own **`ID3D11Device` + `ID3D11DeviceContext` + `mfxSession` per encoder instance** with RAII teardown (`MFXVideoENCODE_Close` -> `MFXClose` -> release D3D11 context & device), keeping OBS `destroy()` resource cleanup distinct from standalone EOS drain and fatal-error fast teardown.
 - **Surface Allocation**: Use `MFX_IOPATTERN_IN_VIDEO_MEMORY` + `MFXMemory_GetSurfaceForEncode` + `FrameInterface->Map(MFX_MAP_WRITE)` / `Unmap` / `Release`. Do not reintroduce legacy external `mfxFrameAllocator` boilerplate without benchmark proof.
-- **Device Identity**: Match VPL implementations to DXGI adapters strictly via `mfxExtendedDeviceId.DeviceLUID`. Persist `Vendor:Device:SubSys + PCI BDF`. Allow automatic re-matching only when PCI BDF shifted and a single unambiguous physical device matches the saved hardware identity and supports the codec; otherwise fail clearly with `obs_encoder_set_last_error()`—never silently switch to a different GPU model.
-- **Parameters & Error Handling**:
-  - Align generic encoder defaults with official OBS `obs-qsv11` (e.g., `CBR`, `TU4`, `keyint_sec=0`, `bframes=3`, `latency=normal`), plus `low_power=auto`.
-  - Compute bitstream buffer size using `GetVideoParam` (`BufferSizeInKB * 1000 * max(1, BRCParamMultiplier)`) and dynamically grow on `MFX_ERR_NOT_ENOUGH_BUFFER`.
-  - Verify effective settings (`LowPower`, `LookAheadDepth`, etc.) via `Query -> Init -> GetVideoParam` and log any driver override clearly; do not hardcode machine-specific hardware assumptions as universal rules.
-  - Handle `MFX_WRN_DEVICE_BUSY` and `SyncOperation` with a progress-aware timeout budget (60s initial policy to protect long-running Replay Buffers from transient spikes while preventing infinite stalls).
-  - Do not enable runtime `OBS_ENCODER_CAP_DYN_BITRATE` (`MFXVideoENCODE_Reset`) without dedicated drain + BRC validation.
+- **Device Identity**: Match VPL implementations to DXGI adapters strictly via `mfxExtendedDeviceId.DeviceLUID` and verify binding both on D3D11 and VPL (`SetHandle`/`QueryPlatform`). Never silently switch to a different GPU model when the saved device is unavailable or lacks codec support; fail clearly via `obs_encoder_set_last_error()`.
+- **Parameters & Runtime Boundaries**:
+  - Align generic encoder defaults with official OBS `obs-qsv11`, verify negotiated settings via `Query -> Init -> GetVideoParam`, and do not hardcode machine-specific assumptions as universal rules.
+  - Do not enable runtime `OBS_ENCODER_CAP_DYN_BITRATE` (`MFXVideoENCODE_Reset`) or `OBS_ENCODER_CAP_PASS_TEXTURE` without dedicated validation.
 
 ## 3. Git, GitHub & Review Workflow
 
@@ -35,6 +32,12 @@ Keep these hardware-proven invariants unless new empirical evidence supersedes t
 
 ## 4. Documentation & Security Hygiene
 
-- Keep `docs/research/` focused on durable evidence and experiments; keep formal specs/designs/tasks in `openspec/`. Avoid duplicating task lists across OpenSpec, GitHub Issues, and extra markdown trackers.
+- Keep `docs/research/` focused on durable evidence and experiments; keep formal specs/designs/tasks in `openspec/`. Avoid duplicating task lists or detailed spec constants across `AGENTS.md`, OpenSpec, GitHub Issues, and extra markdown trackers.
 - Always distinguish **verified facts**, **experimental measurements**, **inferences**, and **unverified hypotheses**.
 - Use **repo-relative links** or **pinned upstream commit URLs** in all committed documents—never commit `file:///` links, personal absolute user paths, tokens, stream keys, unredacted logs, or large binaries (`_refs/`, `_sandbox/`, `build/`, media files).
+
+## 5. Long-term engineering quality
+
+- Prefer the smallest implementation that satisfies the verified contract. Keep correctness, resource ownership, performance, and maintainability explicit when making changes.
+- Treat measurements as evidence for a bounded decision. Separate observed cost from unverified performance hypotheses, and do not add compensating logic without a reproducible failure.
+- Before extending the encoder to another codec or pixel format, identify which lifecycle, device-binding, queue, and verification mechanisms are genuinely shared and which require codec-specific contracts. Avoid broad refactors while the current behavior is still being validated.

@@ -15,6 +15,7 @@ Clone [`intel/libvpl`](https://github.com/intel/libvpl) (tested at `ec718e8ede85
 
 ```powershell
 git clone https://github.com/intel/libvpl.git _refs/libvpl
+git -C _refs/libvpl checkout ec718e8ede859f16d29c3cdeba3a3025031bc83d
 cmake -S experiments/vpl-probe -B experiments/vpl-probe/build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build experiments/vpl-probe/build
 ```
