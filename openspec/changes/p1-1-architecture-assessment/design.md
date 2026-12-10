@@ -11,7 +11,7 @@ P1 functional behavior is accepted and archived. The P1 source baseline is `1420
 - Do not extract a general codec framework before a second codec or pixel format establishes real shared contracts. Keep codec-specific negotiation, metadata, and bitstream handling explicit.
 - Keep the single module-level filtered VPL loader, LUID-based device binding, per-instance D3D11/session ownership, internal VPL surfaces, and distinct Encode/Drain/Destroy semantics. Existing P1 hardware and lifecycle evidence support these boundaries.
 - Treat the CBR soak and previous resource lifecycle experiments as sufficient for the bounded current conclusion: no persistent growth requiring a development block was observed. Repeat resource experiments only for new anomalous evidence or a modification that exercises the affected lifecycle.
-- Repairing the real-libobs host harness is worthwhile maintenance but is lower priority than independently verifiable engineering improvements. Its existing failure occurs before plugin loading, so it is not evidence of a plugin defect.
+- The real-libobs host now reports startup failures and stops on initial video reset failure. The final isolated host run completed. The cause of the earlier pre-plugin failure remains undetermined.
 - Defer high-impact behavior, state-machine, transfer-path, or other major architecture changes when benefit and regression risk require real workload evidence or a project-level tradeoff. Prepare a bounded proposal and validation method before implementing those changes.
 - Whole-machine game/3DMark measurements are optional and user-coordinated. HAGS remains enabled; experiments and Portable OBS stay under `_sandbox/`.
 
