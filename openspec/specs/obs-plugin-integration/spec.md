@@ -30,4 +30,3 @@
 #### Scenario: Standalone DLL deploys to Portable OBS 33 plugin layout
 - **WHEN** 构建产物部署至 `_sandbox/obs-portable/plugins/obs-qsv-multiadapter/` 目录（含 `obs-qsv-multiadapter.dll` 与 `data/locale/`）
 - **THEN** Portable OBS 33.0.3 SHALL 直接加载并运行该插件，无需额外外部 VPL DLL 或修改宿主日常 OBS 目录
-

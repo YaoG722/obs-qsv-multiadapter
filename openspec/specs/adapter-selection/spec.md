@@ -64,4 +64,3 @@
 #### Scenario: Reject mismatched session and graphics device binding
 - **WHEN** 创建的 D3D11 设备反查到的适配器 LUID 或 VPL SetHandle 状态、会话版本或平台属性与目标物理 Intel GPU 不一致
 - **THEN** 编码器初始化 MUST 中止并清理已分配资源，返回明确错误而不继续编码
-

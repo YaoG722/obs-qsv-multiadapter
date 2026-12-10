@@ -92,4 +92,3 @@ The encoder SHALL validate active numeric settings before narrowing, preserve in
 #### Scenario: Invalid active setting or missing timestamp
 - **WHEN** an active CBR/VBR bitrate is outside 50–200000 Kbps or a synchronized packet lacks PTS or DTS
 - **THEN** the encoder SHALL report a failure without returning fabricated output. Valid high bitrates SHALL use a nonzero BRC multiplier and valid negative reorder DTS SHALL be preserved.
-
