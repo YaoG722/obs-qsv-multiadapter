@@ -82,7 +82,18 @@ class THREADENTRY32(ctypes.Structure):
 
 
 kernel32 = ctypes.windll.kernel32
+kernel32.OpenProcess.restype = wt.HANDLE
+kernel32.CreateToolhelp32Snapshot.restype = wt.HANDLE
+kernel32.CloseHandle.argtypes = [wt.HANDLE]
+kernel32.GetProcessHandleCount.argtypes = [wt.HANDLE, ctypes.POINTER(wt.DWORD)]
+kernel32.Thread32First.argtypes = kernel32.Thread32Next.argtypes = [wt.HANDLE, ctypes.POINTER(THREADENTRY32)]
 psapi = ctypes.windll.psapi
+psapi.GetProcessMemoryInfo.argtypes = [wt.HANDLE, ctypes.POINTER(PROCESS_MEMORY_COUNTERS_EX), wt.DWORD]
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
 
 
 def assert_under_sandbox(path: Path, label: str) -> Path:
@@ -154,6 +165,8 @@ def sample_process_metrics(pid: int) -> dict:
             if te.th32OwnerProcessID == pid:
                 threads += 1
             if not kernel32.Thread32Next(snap, ctypes.byref(te)):
+                if kernel32.GetLastError() != 18:  # ERROR_NO_MORE_FILES
+                    raise RuntimeError(f"Thread32Next(pid={pid}) failed")
                 break
     finally:
         kernel32.CloseHandle(snap)
@@ -185,6 +198,7 @@ class ObsWsClient:
         self.password = password
         self.sock = None
         self.req_id = 0
+        self.buffer = bytearray()
 
     def connect(self, proc: subprocess.Popen, expected_profile: str, timeout_s: float = 30.0):
         deadline = time.monotonic() + timeout_s
@@ -194,6 +208,7 @@ class ObsWsClient:
                 raise RuntimeError(f"Launched Portable OBS exited prematurely with code {proc.returncode}")
             try:
                 s = socket.create_connection((self.host, self.port), timeout=5.0)
+                self.sock = s
                 s.settimeout(15.0)
                 key = base64.b64encode(os.urandom(16)).decode("ascii")
                 req = (
@@ -210,7 +225,8 @@ class ObsWsClient:
                     resp += chunk
                 if b"101 " not in resp.splitlines()[0]:
                     raise ConnectionError(f"Unexpected WS handshake: {resp[:120]}")
-                self.sock = s
+                _, _, tail = resp.partition(b"\r\n\r\n")
+                self.buffer.extend(tail)
                 hello = self.recv_json()
                 if hello.get("op") != 0:
                     raise ConnectionError(f"Expected WS Hello(op=0), got {hello}")
@@ -244,6 +260,7 @@ class ObsWsClient:
         raise RuntimeError(f"WebSocket connect failed within {timeout_s}s: {last_err}")
 
     def close(self):
+        self.buffer.clear()
         if self.sock:
             try:
                 self.sock.close()
@@ -252,7 +269,8 @@ class ObsWsClient:
             self.sock = None
 
     def _recv_exact(self, n: int) -> bytes:
-        buf = bytearray()
+        buf = self.buffer[:n]
+        del self.buffer[:len(buf)]
         while len(buf) < n:
             chunk = self.sock.recv(n - len(buf))
             if not chunk:
@@ -326,45 +344,48 @@ def wait_rb_state(ws: ObsWsClient, expect_active: bool, timeout_s: float = 30.0)
 
 
 def verify_mp4(ffmpeg: Path, ffprobe: Path, path: Path, expect_audio_tracks: int, label: str) -> dict:
-    assert path.exists() and path.stat().st_size > 1000, f"Missing/tiny file: {path}"
+    require(path.exists() and path.stat().st_size > 1000, f"Missing/tiny file: {path}")
     info = json.loads(subprocess.check_output(
         [str(ffprobe), "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)],
         text=True
     ))
     v_streams = [s for s in info["streams"] if s["codec_type"] == "video"]
     a_streams = [s for s in info["streams"] if s["codec_type"] == "audio"]
-    assert len(v_streams) == 1 and v_streams[0]["codec_name"] == "hevc"
-    assert int(v_streams[0]["width"]) == 2560 and int(v_streams[0]["height"]) == 1440
-    assert len(a_streams) == expect_audio_tracks
+    require(len(v_streams) == 1 and v_streams[0]["codec_name"] == "hevc",
+            f"{label}: expected one HEVC video stream")
+    require((v_streams[0]["width"], v_streams[0]["height"]) == (2560, 1440),
+            f"{label}: unexpected video dimensions")
+    require(len(a_streams) == expect_audio_tracks,
+            f"{label}: expected {expect_audio_tracks} audio streams, found {len(a_streams)}")
 
-    pkt_raw = subprocess.check_output(
-        [str(ffprobe), "-v", "error", "-select_streams", "v:0",
-         "-show_entries", "packet=pts,dts,flags", "-of", "csv=p=0", str(path)],
-        text=True
-    )
-    pts_list, dts_list, flags_list = [], [], []
-    for ln in pkt_raw.splitlines():
-        parts = [p.strip() for p in ln.split(",")]
-        if len(parts) >= 3 and parts[0] != "N/A" and parts[1] != "N/A":
-            pts_list.append(int(parts[0]))
-            dts_list.append(int(parts[1]))
-            flags_list.append(parts[2])
-    assert len(dts_list) >= 10 and "K" in flags_list[0]
-    for i in range(1, len(dts_list)):
-        assert dts_list[i] > dts_list[i - 1], f"{label}: non-monotonic DTS"
-    assert len(set(pts_list)) == len(pts_list), f"{label}: duplicate PTS"
-
+    packets = json.loads(subprocess.check_output(
+        [str(ffprobe), "-v", "error", "-show_packets", "-show_entries",
+         "packet=stream_index,pts,dts,flags", "-of", "json", str(path)], text=True
+    ))["packets"]
+    for stream in v_streams + a_streams:
+        idx = stream["index"]
+        track = [pkt for pkt in packets if pkt["stream_index"] == idx]
+        require(len(track) >= 10, f"{label}: too few packets on track {idx}")
+        require(all(pkt.get(key) not in (None, "N/A") for pkt in track for key in ("pts", "dts")),
+                f"{label}: missing timestamp on track {idx}")
+        pts = [int(pkt["pts"]) for pkt in track]
+        dts = [int(pkt["dts"]) for pkt in track]
+        require(all(y > x for x, y in zip(dts, dts[1:])), f"{label}: non-monotonic DTS on {idx}")
+        require(len(set(pts)) == len(pts), f"{label}: duplicate PTS on {idx}")
+        if stream["codec_type"] == "video":
+            require("K" in track[0]["flags"], f"{label}: missing initial keyframe")
+            video_pkts = len(track)
     dec = subprocess.run(
-        [str(ffmpeg), "-v", "error", "-xerror", "-i", str(path), "-f", "null", "-"],
-        capture_output=True, text=True
+        [str(ffmpeg), "-nostdin", "-v", "error", "-xerror", "-i", str(path),
+         "-map", "0:v", "-map", "0:a", "-f", "null", "-"], capture_output=True, text=True
     )
-    assert dec.returncode == 0 and not dec.stderr.strip(), f"{label}: decode error: {dec.stderr}"
-
-    v_dur = float(v_streams[0].get("duration") or info["format"].get("duration") or 0.0)
-    a_dur = float(a_streams[0].get("duration") or info["format"].get("duration") or 0.0)
-    assert abs(v_dur - a_dur) < 1.0, f"{label}: container A/V duration mismatch"
-    res = {"file": path.name, "video_pkts": len(dts_list), "audio_tracks": len(a_streams),
-           "v_dur_s": round(v_dur, 3), "a_dur_s": round(a_dur, 3), "first_key": flags_list[0]}
+    require(dec.returncode == 0 and not dec.stderr.strip(), f"{label}: decode error: {dec.stderr}")
+    v_dur = float(v_streams[0]["duration"])
+    audio_durations = [float(stream["duration"]) for stream in a_streams]
+    require(v_dur > 0 and all(d > 0 and abs(v_dur - d) < 1.0 for d in audio_durations),
+            f"{label}: track durations differ: {v_dur}, {audio_durations}")
+    res = {"file": path.name, "video_pkts": video_pkts, "audio_tracks": len(a_streams),
+           "v_dur_s": v_dur, "audio_durations": audio_durations}
     print(f"  [VERIFIED MP4] {label}: {res}")
     return res
 
@@ -543,7 +564,7 @@ def run_soak_group(label: str, obs_root: Path, handle_tool: Path, out_dir: Path,
         rc = close_obs_gracefully(proc)
         disable_ws_config(obs_root)
 
-    assert rc == 0, f"{label}: OBS exit code {rc} != 0"
+    require(rc == 0, f"{label}: OBS exit code {rc} != 0")
     if encoder_id == "obs_qsv_ma_hevc":
         for cyc, sf in saved_files:
             verify_mp4(ffmpeg, ffprobe, sf, 4, f"{label}_c{cyc}")
@@ -583,8 +604,7 @@ def run_soak_group(label: str, obs_root: Path, handle_tool: Path, out_dir: Path,
 def run_clean_manual_gui(obs_clean: Path, handle_tool: Path, out_dir: Path,
                          target_stops: int = 8, warmup_stop: int = 2) -> dict:
     obs_clean = assert_portable_obs_root(obs_clean)
-    assert not (obs_clean / "plugins" / "obs-qsv-multiadapter").exists(), \
-        "obs-clean must NOT contain obs-qsv-multiadapter"
+    require(not (obs_clean / "plugins" / "obs-qsv-multiadapter").exists(), "obs-clean must NOT contain obs-qsv-multiadapter")
     out_dir = prepare_safe_output_dir(out_dir)
     profile_name = "P1Auto"
     prepare_portable_profile(
@@ -655,12 +675,12 @@ def run_clean_manual_gui(obs_clean: Path, handle_tool: Path, out_dir: Path,
 
         log_txt = log_file.read_text(encoding="utf-8", errors="ignore")
         ws_started = "WebSocketServer::Start" in log_txt
-        assert not ws_started, "obs-websocket server unexpectedly started during clean-manual-gui!"
+        require(not ws_started, "obs-websocket server unexpectedly started during clean-manual-gui!")
     finally:
         rc = close_obs_gracefully(proc)
         disable_ws_config(obs_clean)
 
-    assert rc == 0, f"Clean manual OBS exit code {rc} != 0"
+    require(rc == 0, f"Clean manual OBS exit code {rc} != 0")
     span = target_stops - warmup_stop
     dh_end = snap_end["total"] - snap_warm["total"]
     dh_rest15 = snap_rest15["total"] - snap_warm["total"]
@@ -712,8 +732,7 @@ def main():
         return
 
     if args.mode == "qsv11-normal":
-        assert not (args.obs_clean / "plugins" / "obs-qsv-multiadapter").exists(), \
-            "obs-clean must NOT contain obs-qsv-multiadapter"
+        require(not (args.obs_clean / "plugins" / "obs-qsv-multiadapter").exists(), "obs-clean must NOT contain obs-qsv-multiadapter")
         cyc = max(8, args.cycles if args.cycles != 52 else 8)
         run_soak_group(
             "CleanOfficialOBS_qsv11_hevc_NormalInterval", args.obs_clean, args.handle_tool,
@@ -725,8 +744,7 @@ def main():
         return
 
     if args.mode == "b1-soak50":
-        assert not (args.obs_clean / "plugins" / "obs-qsv-multiadapter").exists(), \
-            "obs-clean must NOT contain obs-qsv-multiadapter"
+        require(not (args.obs_clean / "plugins" / "obs-qsv-multiadapter").exists(), "obs-clean must NOT contain obs-qsv-multiadapter")
         s_clean = run_soak_group(
             "CleanOfficialOBS_x264_52cyc", args.obs_clean, args.handle_tool,
             args.out_dir / "clean_52", "obs_x264", {"rate_control": "CBR", "bitrate": 5000},
@@ -742,7 +760,7 @@ def main():
         print(f"\n[B1 COMPARISON (+15s equal rest)] Clean official OBS: {s_clean['per_cyc_rest15']:+.2f}/cyc | "
               f"Our plugin UHD770: {s_plugin['per_cyc_rest15']:+.2f}/cyc | "
               f"Plugin incremental delta: {inc_rest15:+.2f}/cyc")
-        assert inc_rest15 <= 0.10, f"Plugin added unexpected handles after +15s rest: {inc_rest15:+.2f}/cyc"
+        require(inc_rest15 <= 0.10, f"Plugin added unexpected handles after +15s rest: {inc_rest15:+.2f}/cyc")
         print("[PASS] Clean-room 52-cycle handle attribution PASSED!")
         return
 
@@ -786,7 +804,7 @@ def main():
         time.sleep(3.5)
         r2 = ws.call("StopRecord")
         rec2 = Path(r2.get("outputPath") or wait_new_mp4(out, bf, 20.0))
-        assert ws.call("GetReplayBufferStatus").get("outputActive")
+        require(ws.call("GetReplayBufferStatus").get("outputActive"), "Replay stopped with recording")
         time.sleep(2.5)
         bf2 = set(out.glob("*.mp4"))
         ws.call("SaveReplayBuffer")
@@ -808,13 +826,13 @@ def main():
         enc_skip = st1["outputSkippedFrames"] - st0["outputSkippedFrames"]
         ren_skip = st1["renderSkippedFrames"] - st0["renderSkippedFrames"]
         print(f"  [SUSTAINED 15s] outputSkippedFrames={enc_skip}, renderSkippedFrames={ren_skip}, activeFps={st1['activeFps']:.2f}")
-        assert enc_skip == 0, f"Expected 0 encoding skipped frames, got {enc_skip}"
+        require(enc_skip == 0, f"Expected 0 encoding skipped frames, got {enc_skip}")
         ws.close()
     finally:
         ws.close()
         rc = close_obs_gracefully(proc)
         disable_ws_config(args.obs_portable)
-    assert rc == 0, f"OBS exit code {rc} != 0"
+    require(rc == 0, f"OBS exit code {rc} != 0")
     print("[PASS] Portable OBS 33.0.3 E2E PASSED!")
 
 

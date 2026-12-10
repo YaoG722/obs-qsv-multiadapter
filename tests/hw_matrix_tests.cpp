@@ -47,12 +47,13 @@ struct ProcessMetrics {
 ProcessMetrics SampleMetrics()
 {
 	ProcessMetrics m{};
-	GetProcessHandleCount(GetCurrentProcess(), &m.handles);
+	if (!GetProcessHandleCount(GetCurrentProcess(), &m.handles))
+		throw std::runtime_error("GetProcessHandleCount failed");
 	PROCESS_MEMORY_COUNTERS_EX pmc{};
-	if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&pmc),
-				 sizeof(pmc))) {
-		m.privateBytesMB = pmc.PrivateUsage / (1024ULL * 1024ULL);
-	}
+	if (!GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&pmc),
+				 sizeof(pmc)))
+		throw std::runtime_error("GetProcessMemoryInfo failed");
+	m.privateBytesMB = pmc.PrivateUsage / (1024ULL * 1024ULL);
 	return m;
 }
 
@@ -442,7 +443,7 @@ int main(int argc, char **argv)
 			static_cast<int>(mEnd15.handles) - static_cast<int>(mWarm15.handles);
 		const int mDelta15 = static_cast<int>(mEnd15.privateBytesMB) -
 				     static_cast<int>(mWarm15.privateBytesMB);
-		std::cout << "  [B580 EXTENDED SUMMARY (+15s equal rest, c5 -> c"
+		std::cout << "  [B580 OBSERVATION; resource deltas require interpretation (+15s equal rest, c5 -> c"
 			  << b580MemSoakCycles << ")] handles: " << mWarm15.handles << " -> "
 			  << mEnd15.handles << " (delta=" << hDelta15
 			  << "), privateMB: " << mWarm15.privateBytesMB << " -> "
