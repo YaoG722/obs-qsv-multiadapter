@@ -2,7 +2,7 @@
 
 ### Requirement: Expose raw-frame video encoder contract with explicit input format boundaries
 **Reason**: 受支持的 OBS 录制和回放统一通过 GPU 纹理交付，普通帧产品入口在目标高负载下影响连续性。
-**Migration**: 保留既有 texture ID。旧 Raw 用户在高级输出重选编码器、GPU 和有效参数并保存。后端逐平面输入及历史证据仍可独立使用。
+**Migration**: 保留既有 texture ID。有用的旧隔离配置和工具直接更新，废弃项清理。后端逐平面输入及历史证据仍可独立使用。
 
 ## MODIFIED Requirements
 
@@ -18,9 +18,9 @@
 ### Requirement: Select the HEVC GPU through one OBS texture encoder
 系统 SHALL 仅注册既有 `obs_qsv_ma_hevc_texture` 作为插件的 HEVC 入口，使用活动 NV12 GPU texture，支持显式同卡和受支持的跨卡组合，按公共 HEVC 参数、设备、时间戳及 packet 契约编码。该入口 MUST 声明 `OBS_ENCODER_CAP_PASS_TEXTURE`，不得声明 `OBS_ENCODER_CAP_DYN_BITRATE` 或 reroute 到普通帧。
 
-#### Scenario: Select the existing texture ID or reopen a legacy profile
-- **WHEN** 枚举插件 HEVC，或打开存有旧 `obs_qsv_ma_hevc` 的隔离配置
-- **THEN** 插件 MUST 只提供 texture ID，不注册旧 ID 的别名、不改写 profile。用户 SHALL 能显式重选 GPU 和质量、保存重开并通过正常录制与回放验证所选设备
+#### Scenario: Select the existing texture ID
+- **WHEN** 枚举插件 HEVC
+- **THEN** 插件 MUST 只提供 texture ID，不注册旧 ID 的别名、不改写 profile。用户 SHALL 能显式选择 GPU 和质量、保存重开并通过正常录制与回放验证所选设备
 
 #### Scenario: Reject output without an active NV12 texture
 - **WHEN** 当前 encoder mix 无活动 NV12 GPU texture，或启用输出缩放而仅能在 CPU 上完成

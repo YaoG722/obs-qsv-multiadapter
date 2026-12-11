@@ -1,6 +1,6 @@
 # 项目文档
 
-从正在解决的问题进入。顶层 README 标明 main 可用的功能和研究构建的范围。
+从正在解决的问题进入。顶层 README 标明 main、研究构建和工程候选的范围。
 
 | 我想了解 | 从这里开始 |
 |---|---|
@@ -9,7 +9,8 @@
 | 为什么换卡后文件变大，9999 MiB 能保留多久？ | [码率控制、同源画质比较与回放容量](guides/rate-control.md)。 |
 | 为什么选择这套实现？ | [独立插件、物理身份和资源寿命](adr/0001-vpl-device-binding.md)；[同卡 Texture 与内部表面](adr/0002-texture-delivery.md)；[跨卡 Staging 的工程化方向](adr/0003-cross-adapter-staging.md)。 |
 | 下一个正式行为如何讨论、实现与验收？ | [活动 Change 与历次归档](../openspec/changes/)。长期技术候选见 [Issue #3](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3)。 |
-| 工程复审曾建议保留 Raw，今天还适用吗？ | [Raw 入口与迁移代价（待决 ADR）](adr/0004-hevc-entry.md)重新审视报告 09、10 当时的兼容建议。main 的 Raw 功能、P1 原件和后端平面输入仍可独立查阅。 |
+| 当前候选经过哪些验证，还有哪些边界？ | [单入口跨卡候选](research/cross-adapter/production-candidate.md)记录代码边界、启动交叉、布局、完整 Mover、产物身份及尚待实际使用的范围。 |
+| 工程复审曾建议保留 Raw，今天还适用吗？ | [统一入口决策与历史配置影响](adr/0004-hevc-entry.md)重新审视报告 09、10 当时的兼容建议。main 的 Raw 功能、P1 原件和后端平面输入仍可独立查阅。 |
 
 ## 按问题查研究原件
 

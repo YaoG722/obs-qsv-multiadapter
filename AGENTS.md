@@ -19,6 +19,7 @@ Concise, durable engineering rules for agents working in `obs-qsv-multiadapter`.
 - **HAGS**: Hardware-Accelerated GPU Scheduling must stay enabled on the host. Never propose disabling HAGS as a workaround.
 - **Isolation**: Never modify the user's daily OBS installation (`C:\Program Files\obs-studio`), user configs (`%APPDATA%\obs-studio`), global plugins (`%ProgramData%\obs-studio\plugins`), or GPU drivers. Use `_sandbox/` inside this workspace for Portable OBS testing and build dependencies.
 - **Coexistence**: Keep unique module ID, encoder IDs, locale keys, and log prefix so official `obs-qsv11` remains untouched and usable alongside this plugin.
+- **HEVC entry decision (2026-12-12)**: Register only `obs_qsv_ma_hevc_texture`, with explicit GPU selection and delivery based on source/target identity. Retain useful backend plane input and historical evidence. Update useful sandbox fixtures directly and remove obsolete ones. [ADR 0004](docs/adr/0004-hevc-entry.md) records the accepted decision.
 
 ## 2. Durable Architecture Invariants
 
@@ -31,7 +32,7 @@ Preserve the hardware-proven P1 behavior and lifecycle as a baseline, not a proh
 - **Device Identity**: Match VPL implementations to DXGI adapters strictly via `mfxExtendedDeviceId.DeviceLUID` and verify binding both on D3D11 and VPL (`SetHandle`/`QueryPlatform`). Never silently switch to a different GPU model when the saved device is unavailable or lacks codec support; fail clearly via `obs_encoder_set_last_error()`.
 - **Parameters & Runtime Boundaries**:
   - Align generic encoder defaults with official OBS `obs-qsv11`, verify negotiated settings via `Query -> Init -> GetVideoParam`, and do not hardcode machine-specific assumptions as universal rules.
-  - Do not enable runtime `OBS_ENCODER_CAP_DYN_BITRATE` (`MFXVideoENCODE_Reset`) or `OBS_ENCODER_CAP_PASS_TEXTURE` without dedicated validation.
+  - `OBS_ENCODER_CAP_PASS_TEXTURE` is validated for the HEVC texture entry within its documented support matrix. Enabling runtime `OBS_ENCODER_CAP_DYN_BITRATE` (`MFXVideoENCODE_Reset`) requires dedicated validation.
 
 ## 3. Git, GitHub & Review Workflow
 
