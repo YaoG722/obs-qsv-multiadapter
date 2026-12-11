@@ -62,6 +62,7 @@ Built OBS 33 plugin package is staged under the selected build directory, for ex
 - [05. P1 Implementation & Verification Report](docs/research/05-p1-verification-report.md)
 - [06. P1.1 Architecture Assessment & Performance Baseline Plan](docs/research/06-p1.1-architecture-assessment.md)
 - [07. Time Spy Replay Pilot & Raw Delivery Diagnostics](docs/research/07-timespy-replay-pilot.md)
+- [08. Same-Adapter Texture Architecture Reassessment](docs/research/08-same-adapter-texture-architecture.md)
 
 ## License & Third-Party Dependency Compatibility
 

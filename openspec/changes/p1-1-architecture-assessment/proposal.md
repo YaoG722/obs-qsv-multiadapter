@@ -1,25 +1,25 @@
 # Proposal
 
-> **2026-12-11 maintainer direction — supersedes earlier forward plans.** P1.1's completed engineering work and diagnostics remain valid; routine closeout/merge is paused pending architecture reassessment. The existing raw-only P1 contract describes the implementation, not the product target. The next decision is a same-adapter GPU texture architecture and credible comparison against working official QSV, then efficient cross-adapter delivery. See [Design](design.md), [AGENTS.md](../../../AGENTS.md) and [Issue #3](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3). This documentation update authorizes architecture study and bounded isolated feasibility probes, not a production rewrite or a new functional spec. Deliberately changed behavior requires a reviewed follow-up Change; do not archive/merge or run new whole-machine tests without maintainer confirmation.
+> **2026-12-11 maintainer direction — supersedes earlier forward plans.** P1.1's engineering improvements and diagnostic evidence remain valid, while its raw-only functional contract describes the historical implementation rather than the product target. This Change now records the active architecture reassessment: establish a credible same-adapter texture path against working official QSV, then assess cross-adapter delivery independently. See [Design](design.md), [AGENTS.md](../../../AGENTS.md), [Issue #3](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3), and [architecture reassessment](../../../docs/research/08-same-adapter-texture-architecture.md). This is research and bounded isolated feasibility only. It does not authorize production behavior changes, a new functional spec, archive/merge, or whole-machine tests. Those require a reviewed implementation Change or maintainer agreement as appropriate.
 
 ## Why
 
-P1 established a validated HEVC SDR implementation and a reproducible optimized Windows Release build. Before adding codecs or pixel formats, P1.1 will improve engineering quality where the code and evidence show concrete value, while keeping the accepted P1 behavior contract and avoiding speculative abstraction or costly testing that does not change the decision.
+P1 proved explicit Intel encoder-device selection and a working HEVC SDR raw-frame implementation. Subsequent high-load tests showed that current end-to-end performance does not meet the intended use, and raw-only behavior does not establish a suitable product architecture. The project must provide normal same-adapter texture encoding as a baseline capability, compare its backend with official QSV, then evaluate cross-adapter delivery without conflating device selection and frame transfer.
 
 ## What Changes
 
-- Reconcile the architecture assessment, build findings, experiments, and current engineering direction in the existing research record.
-- Implement bounded, behavior-preserving engineering improvements with value supported by source contracts, existing test coverage, or low-cost targeted verification.
-- Improve repeatability of local build and regression verification where changes can be safely tested without hardware or daily OBS.
-- Preserve P1 as the immutable functional/performance comparison baseline. Keep HAGS enabled and use only project-isolated build, probe, and Portable OBS environments.
-- Defer changes that alter encoder behavior, major ownership/state architecture, codec/pixel-format support, or performance-critical mechanisms with uncertain benefit until evidence and a concrete proposal support them.
-- Treat real game/3DMark tests and long-running whole-machine experiments as optional decision tools. They require a separately agreed test plan and are not prerequisites for every engineering improvement.
+- Reassess the end-to-end architecture from product needs, OBS and oneVPL contracts, existing hardware measurements, and maintenance cost. Do not assume the modern VPL backend or an existing experiment is the optimal design.
+- Evaluate a bounded same-adapter texture feasibility route that preserves explicit LUID-selected VPL encoding and avoids unnecessary CPU raw-frame readback. Compare its input-surface ownership and synchronization with the official OBS QSV implementation.
+- Prepare a credible same-adapter comparison method against official B580 QSV at comparable effective settings. Separate callback integration, GPU surface movement, encoder backend, and negotiated parameter differences where practical.
+- Retain existing raw-frame P1 behavior and its evidence as a compatibility and diagnostic baseline. Treat cross-adapter delivery as a separate problem informed by, but not dictated by, the raw-path results.
+- Preserve HAGS and use only project-isolated probes and Portable OBS. New whole-machine/game/3DMark tests require a separately agreed plan.
+- Keep the outcome at architecture proposal and isolated feasibility until the maintainer reviews the production route. Update formal behavior contracts in an appropriately scoped follow-up Change before implementation changes those contracts.
 
 ## Capabilities
 
 ### New Capabilities
 
-None. This change is limited to engineering quality and verification infrastructure, preserving the accepted P1 encoder contract.
+None. This Change updates the active P1.1 research and decision scope. Existing formal P1 specs remain the historical verified implementation contract until a reviewed follow-up Change deliberately updates them.
 
 ### Modified Capabilities
 
@@ -27,6 +27,6 @@ None. The formal P1 specs remain the current behavior contract. Any intentional 
 
 ## Impact
 
-- Inputs include the merged P1 baseline `14202ec1b6c473fa84cfc244cf6570c33e1eacb3`, current source, OBS 33.0.3 and oneVPL 2.17 contracts, and evidence under `docs/research/`.
-- In-scope work includes source-backed local simplification, build/test reproducibility, and isolated test-tool improvements. Changes must have verification proportional to the affected behavior and risk.
-- No changes to daily OBS, user configuration, HAGS, system settings, or graphics drivers. No main merge, OpenSpec archive, product feature expansion, or major architecture commitment is included.
+- Inputs include the P1 baseline, current implementation, pinned OBS 33.0.3 and oneVPL 2.17 sources, official QSV, third-party implementation comparisons, and experiments under `docs/research/`.
+- In-scope work includes architecture analysis and bounded isolated same-adapter texture feasibility experiments. Production encoder behavior and formal P1 capabilities are out of scope until a reviewed follow-up Change.
+- No changes to daily OBS, user configuration, HAGS, system settings, or graphics drivers. No main merge, OpenSpec archive, codec expansion, or major architecture commitment is included.
