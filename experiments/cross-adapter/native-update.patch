@@ -1,0 +1,93 @@
+diff --git a/src/vpl-encoder.cpp b/src/vpl-encoder.cpp
+index b877f5b..781c6ba 100644
+--- a/src/vpl-encoder.cpp
++++ b/src/vpl-encoder.cpp
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ #include "vpl-encoder.hpp"
++#include "trial-timing.hpp"
+ 
+ #include <windows.h>
+ #include <algorithm>
+@@ -1587,6 +1588,7 @@ bool VplEncoder::EncodeFrameInternal(int64_t obsPts, const RawNv12Frame *rawFram
+ 	ScopedSurfaceGuard surfGuard;
+ 	surfGuard.logFn = [this](LogLevel lvl, const char *m) { LogNoThrow(lvl, m); };
+ 
++	TrialClock trialClock;
+ 	// Step 1: Acquire an internal VPL video-memory encode surface within the remaining no-progress budget.
+ 	while (true) {
+ 		mfxFrameSurface1 *surf = nullptr;
+@@ -1628,35 +1630,34 @@ bool VplEncoder::EncodeFrameInternal(int64_t obsPts, const RawNv12Frame *rawFram
+ 	}
+ 
+ 	if (rawFrame) {
+-		mfxStatus mapSt = surf->FrameInterface->Map(surf, MFX_MAP_WRITE);
+-		if (mapSt != MFX_ERR_NONE) {
+-			SetFatal("FrameInterface->Map(MFX_MAP_WRITE) failed: " +
+-					 std::string(MfxStatusToString(mapSt)) + " (" +
+-					 std::to_string(static_cast<int>(mapSt)) + ")",
+-				 errOut);
+-			return false;
+-		}
+-		surfGuard.mapped = true;
+-
+-		const uint32_t pitch = (static_cast<uint32_t>(surf->Data.PitchHigh) << 16) | surf->Data.PitchLow;
+-		const uint32_t alignedW = Align16(m_config.width);
+-		const uint32_t alignedH = Align16(m_config.height);
+-		if (!surf->Data.Y || !surf->Data.UV || pitch < alignedW ||
+-		    surf->Info.Width < alignedW || surf->Info.Height < alignedH) {
+-			SetFatal("Mapped VPL surface is too small for aligned NV12 or lacks planes", errOut);
+-			return false;
+-		}
+-		CopyNv12WithAlignedEdgePadding(*rawFrame, surf->Data.Y, surf->Data.UV, pitch,
+-					       m_config.width, m_config.height, alignedW, alignedH);
+-
+-		mfxStatus unmapSt = surfGuard.UnmapNow();
+-		if (unmapSt != MFX_ERR_NONE) {
+-			SetFatal("FrameInterface->Unmap failed: " +
+-					 std::string(MfxStatusToString(unmapSt)) + " (" +
+-					 std::to_string(static_cast<int>(unmapSt)) + ")",
+-				 errOut);
+-			return false;
+-		}
++		trialClock.mark(0);
++        mfxHDL handle{};
++        mfxResourceType type{};
++        if (!surf->FrameInterface->GetNativeHandle ||
++            surf->FrameInterface->GetNativeHandle(surf,&handle,&type)!=MFX_ERR_NONE ||
++            !handle || type!=MFX_RESOURCE_DX11_TEXTURE) {
++            SetFatal("Trial requires D3D11 native surface",errOut);
++            return false;
++        }
++        auto *target=static_cast<ID3D11Texture2D *>(handle);
++        D3D11_TEXTURE2D_DESC desc{};
++        target->GetDesc(&desc);
++        ComPtr<ID3D11Device> owner;
++        target->GetDevice(&owner);
++        if (owner.Get()!=m_d3dDevice.Get() || desc.Format!=DXGI_FORMAT_NV12 ||
++            desc.MipLevels!=1 || desc.ArraySize!=1 || desc.SampleDesc.Count!=1 ||
++            desc.Usage!=D3D11_USAGE_DEFAULT || desc.Width!=2560 || desc.Height!=1440 ||
++            m_config.width!=desc.Width || m_config.height!=desc.Height ||
++            surf->Info.Width!=desc.Width || surf->Info.Height!=desc.Height ||
++            surf->Info.CropX || surf->Info.CropY || surf->Data.Locked ||
++            rawFrame->uvLinesize!=rawFrame->yLinesize ||
++            rawFrame->uvPlane!=rawFrame->yPlane+size_t(rawFrame->yLinesize)*desc.Height) {
++            SetFatal("Trial requires exact device, contiguous NV12 and unpadded surface",errOut);
++            return false;
++        }
++        trialClock.mark(1);
++        m_d3dContext->UpdateSubresource(target,0,nullptr,rawFrame->yPlane,rawFrame->yLinesize,0);
++        trialClock.mark(2);
+ 	} else if (!CopySharedTexture(*texture, surf, budget, errOut)) {
+ 		return false;
+ 	}
+@@ -1692,7 +1693,9 @@ bool VplEncoder::EncodeFrameInternal(int64_t obsPts, const RawNv12Frame *rawFram
+ 		slot.BindBitstream();
+ 		mfxSyncPoint syncp = nullptr;
+ 
++		trialClock.reset();
+ 		mfxStatus st = m_ops.encodeAsync(m_session, nullptr, surf, &slot.bs, &syncp);
++		trialClock.mark(4);
+ 
+ 		if (st == MFX_ERR_NONE) {
+ 			if (syncp == nullptr) {
