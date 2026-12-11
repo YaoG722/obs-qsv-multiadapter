@@ -82,6 +82,6 @@ E 总分 14877、图形 14747、CPU 15665，紧邻此前官方托盘组 14823 / 
 ### 原始数据与遗留项
 
 - 本轮 Portable、stats、OBS 日志和 profiler 均在 _sandbox/raw-pair/portable/、E-20261211-164732/、F-20261211-165924/。E/F 成绩包分别在对应目录，HWiNFO 连续 CSV 为 _sandbox/raw-pair/EF-hwinfo.csv。
-- 原始成绩包包含系统信息，仅留在隔离目录；提交文档只记录必要的脱敏指标、hash 和测试条件。HWiNFO CSV 在停止记录后固定为对应本轮数据。
+- 原始成绩包包含系统信息，仅留在隔离目录；提交文档只记录必要的脱敏指标、hash 和测试条件。HWiNFO CSV 已覆盖 E/F 和之后的空闲时段；记录仍在运行，因此文件长度与末尾样本会继续变化，原始文件保留在 sandbox，不提交仓库。
 - HWiNFO 记录文件仍由 HWiNFO 占用并继续更新，停止记录后才得到最终文件大小。OBS PID 23728 与 28916 已各自正常退出。不要根据进程名终止其他实例。
 - 当前建议优先围绕 OBS 普通帧 stage/map/readback 做小范围源码定位与最小可行实验，再决定是否需要有界优化及回归。真实编码下的交互成本、最终解决策略仍待验证。相关长期数据通路权衡见 [Issue #3](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3)。
