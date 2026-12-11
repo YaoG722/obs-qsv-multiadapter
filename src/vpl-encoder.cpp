@@ -8,6 +8,7 @@
 #include <cstring>
 #include <limits>
 #include <sstream>
+#include <utility>
 
 using Microsoft::WRL::ComPtr;
 
@@ -1427,6 +1428,138 @@ bool VplEncoder::PopPendingToOutput(EncodedPacket **outPacket, bool *receivedPac
 bool VplEncoder::EncodeFrame(const RawNv12Frame &frame, EncodedPacket **outPacket,
 			     bool *receivedPacket, std::string *errOut)
 {
+	return EncodeFrameInternal(frame.obsPts, &frame, nullptr, outPacket, receivedPacket,
+			   errOut);
+}
+
+bool VplEncoder::EncodeTexture(const SharedNv12Texture &texture, EncodedPacket **outPacket,
+			       bool *receivedPacket, std::string *errOut)
+{
+	if (!texture.sharedHandle || !texture.returnedKey) {
+		SetFatal("OBS supplied an invalid shared texture handle", errOut);
+		return false;
+	}
+	return EncodeFrameInternal(texture.obsPts, nullptr, &texture, outPacket, receivedPacket,
+			   errOut);
+}
+
+bool VplEncoder::CopySharedTexture(const SharedNv12Texture &texture, mfxFrameSurface1 *surf,
+				   NoProgressBudget &budget, std::string *errOut)
+{
+	ComPtr<ID3D11Texture2D> inputTexture;
+	HRESULT hr = m_d3dDevice->OpenSharedResource(texture.sharedHandle,
+						    IID_PPV_ARGS(&inputTexture));
+	if (FAILED(hr)) {
+		SetFatal("ID3D11Device::OpenSharedResource failed (HRESULT=" +
+			 std::to_string(static_cast<uint32_t>(hr)) + ")", errOut);
+		return false;
+	}
+
+	D3D11_TEXTURE2D_DESC inputDesc{};
+	inputTexture->GetDesc(&inputDesc);
+	if (inputDesc.Format != DXGI_FORMAT_NV12 || inputDesc.Width != m_config.width ||
+	    inputDesc.Height != m_config.height || inputDesc.ArraySize != 1 ||
+	    inputDesc.MipLevels != 1 || inputDesc.SampleDesc.Count != 1) {
+		SetFatal("OBS shared texture does not satisfy the NV12 dimensions/sample contract",
+			 errOut);
+		return false;
+	}
+
+	ComPtr<IDXGIKeyedMutex> keyedMutex;
+	hr = inputTexture.As(&keyedMutex);
+	if (FAILED(hr) || !keyedMutex) {
+		SetFatal("OBS shared texture does not expose IDXGIKeyedMutex", errOut);
+		return false;
+	}
+	mfxHDL nativeHandle = nullptr;
+	mfxResourceType resourceType{};
+	mfxStatus nativeStatus = surf->FrameInterface->GetNativeHandle
+				 ? surf->FrameInterface->GetNativeHandle(surf, &nativeHandle,
+								 &resourceType)
+				 : MFX_ERR_UNSUPPORTED;
+	auto *destination = (nativeStatus == MFX_ERR_NONE &&
+			     resourceType == MFX_RESOURCE_DX11_TEXTURE)
+				    ? static_cast<ID3D11Texture2D *>(nativeHandle)
+				    : nullptr;
+	if (!destination) {
+		SetFatal("VPL surface has no native D3D11 texture handle", errOut);
+		return false;
+	}
+
+	ComPtr<ID3D11Device> owner;
+	destination->GetDevice(&owner);
+	if (owner.Get() != m_d3dDevice.Get()) {
+		ComPtr<IUnknown> actual, expected;
+		if (FAILED(owner.As(&actual)) || FAILED(m_d3dDevice.As(&expected)) ||
+		    actual.Get() != expected.Get()) {
+			SetFatal("VPL native texture belongs to a different D3D11 device", errOut);
+			return false;
+		}
+	}
+
+	const UINT width = inputDesc.Width;
+	const UINT height = inputDesc.Height;
+	const UINT frameWidth = surf->Info.Width;
+	const UINT frameHeight = surf->Info.Height;
+	D3D11_TEXTURE2D_DESC desc{};
+	destination->GetDesc(&desc);
+	if (surf->Data.Locked || surf->Info.CropX || surf->Info.CropY ||
+	    desc.ArraySize != 1 || desc.MipLevels != 1 || desc.SampleDesc.Count != 1 ||
+	    desc.Format != DXGI_FORMAT_NV12 || frameWidth < width || frameHeight < height ||
+	    frameWidth > desc.Width || frameHeight > desc.Height ||
+	    frameWidth > Align16(width) || frameHeight > Align16(height) ||
+	    (frameWidth | frameHeight) & 1u) {
+		SetFatal("VPL native texture has incompatible NV12 layout, crop or lock state", errOut);
+		return false;
+	}
+
+	// OBS can block its render thread waiting for this same resource. Allow a
+	// transient scheduling stall, but do not spend the VPL 60 s budget here.
+	constexpr DWORD maxMutexWaitMs = 1000;
+	hr = keyedMutex->AcquireSync(texture.lockKey, std::min<uint32_t>(maxMutexWaitMs, budget.RemainingMs()));
+	if (hr != S_OK) {
+		if (hr == WAIT_TIMEOUT)
+			SetFatal("OBS texture keyed mutex timed out", errOut);
+		else if (hr == WAIT_ABANDONED)
+			SetFatal("OBS texture keyed mutex abandoned; shared resource must be recreated", errOut);
+		else
+			SetFatal("IDXGIKeyedMutex::AcquireSync failed (HRESULT=" +
+					 std::to_string(static_cast<uint32_t>(hr)) + ")", errOut);
+		return false;
+	}
+
+	// Only non-throwing D3D calls between acquisition and release. Initialize
+	// coded-frame padding with adjacent NV12 strips, keeping boxes chroma-aligned.
+	auto copy = [&](UINT x, UINT y, UINT left, UINT top, UINT right, UINT bottom) noexcept {
+		D3D11_BOX box{left, top, 0, right, bottom, 1};
+		m_d3dContext->CopySubresourceRegion(destination, 0, x, y, 0, inputTexture.Get(), 0, &box);
+	};
+	copy(0, 0, 0, 0, width, height);
+	const UINT padW = frameWidth - width;
+	const UINT padH = frameHeight - height;
+	if (padW)
+		copy(width, 0, width - padW, 0, width, height);
+	if (padH) {
+		copy(0, height, 0, height - padH, width, height);
+		if (padW)
+			copy(width, height, width - padW, height - padH, width, height);
+	}
+
+	hr = keyedMutex->ReleaseSync(texture.nextKey);
+	if (hr != S_OK) {
+		SetFatal("IDXGIKeyedMutex::ReleaseSync failed (HRESULT=" +
+				 std::to_string(static_cast<uint32_t>(hr)) + ")", errOut);
+		return false;
+	}
+	*texture.returnedKey = texture.nextKey;
+	return true;
+}
+
+bool VplEncoder::EncodeFrameInternal(int64_t obsPts, const RawNv12Frame *rawFrame,
+				     const SharedNv12Texture *texture,
+				     EncodedPacket **outPacket, bool *receivedPacket,
+				     std::string *errOut)
+{
 	if (!outPacket || !receivedPacket) {
 		SetFatal("Null output parameters passed to EncodeFrame", errOut);
 		return false;
@@ -1442,8 +1575,9 @@ bool VplEncoder::EncodeFrame(const RawNv12Frame &frame, EncodedPacket **outPacke
 		return false;
 	}
 
-	if (!frame.yPlane || !frame.uvPlane || frame.yLinesize < m_config.width ||
-	    frame.uvLinesize < m_config.width) {
+	if (rawFrame && (!rawFrame->yPlane || !rawFrame->uvPlane ||
+			 rawFrame->yLinesize < m_config.width ||
+			 rawFrame->uvLinesize < m_config.width)) {
 		SetFatal("Invalid NV12 input frame plane pointers or linesizes", errOut);
 		return false;
 	}
@@ -1484,54 +1618,50 @@ bool VplEncoder::EncodeFrame(const RawNv12Frame &frame, EncodedPacket **outPacke
 			 errOut);
 		return false;
 	}
-
-	// Step 2: Map surface for write and copy Y + UV planes honoring independent linesizes and VPL Pitch.
+	// Step 2: Copy either raw NV12 planes or an OBS shared texture into the VPL surface.
 	mfxFrameSurface1 *surf = surfGuard.surf;
-	if (!surf->FrameInterface || !surf->FrameInterface->Map || !surf->FrameInterface->Unmap ||
-	    !surf->FrameInterface->Release) {
+	if (!surf->FrameInterface || !surf->FrameInterface->Release ||
+	    (rawFrame && (!surf->FrameInterface->Map || !surf->FrameInterface->Unmap))) {
 		// ReleaseNow() in guard handles null Release safely without crashing.
 		SetFatal("VPL encode surface has incomplete FrameInterface", errOut);
 		return false;
 	}
 
-	mfxStatus mapSt = surf->FrameInterface->Map(surf, MFX_MAP_WRITE);
-	if (mapSt != MFX_ERR_NONE) {
-		SetFatal("FrameInterface->Map(MFX_MAP_WRITE) failed: " +
-				 std::string(MfxStatusToString(mapSt)) + " (" +
-				 std::to_string(static_cast<int>(mapSt)) + ")",
-			 errOut);
-		return false;
-	}
-	surfGuard.mapped = true;
+	if (rawFrame) {
+		mfxStatus mapSt = surf->FrameInterface->Map(surf, MFX_MAP_WRITE);
+		if (mapSt != MFX_ERR_NONE) {
+			SetFatal("FrameInterface->Map(MFX_MAP_WRITE) failed: " +
+					 std::string(MfxStatusToString(mapSt)) + " (" +
+					 std::to_string(static_cast<int>(mapSt)) + ")",
+				 errOut);
+			return false;
+		}
+		surfGuard.mapped = true;
 
-	const uint32_t pitch = static_cast<uint32_t>(surf->Data.Pitch);
-	const uint32_t alignedW = Align16(m_config.width);
-	const uint32_t alignedH = Align16(m_config.height);
-	if (!surf->Data.Y || !surf->Data.UV || pitch < m_config.width) {
-		SetFatal("Mapped VPL surface has invalid Y/UV pointers or pitch < width", errOut);
-		return false;
-	}
+		const uint32_t pitch = (static_cast<uint32_t>(surf->Data.PitchHigh) << 16) | surf->Data.PitchLow;
+		const uint32_t alignedW = Align16(m_config.width);
+		const uint32_t alignedH = Align16(m_config.height);
+		if (!surf->Data.Y || !surf->Data.UV || pitch < alignedW ||
+		    surf->Info.Width < alignedW || surf->Info.Height < alignedH) {
+			SetFatal("Mapped VPL surface is too small for aligned NV12 or lacks planes", errOut);
+			return false;
+		}
+		CopyNv12WithAlignedEdgePadding(*rawFrame, surf->Data.Y, surf->Data.UV, pitch,
+					       m_config.width, m_config.height, alignedW, alignedH);
 
-	// Only pad within the encoder's aligned frame dimensions (bounded by surface Info if populated).
-	const uint32_t padW = (surf->Info.Width >= m_config.width)
-				      ? std::min<uint32_t>(alignedW, surf->Info.Width)
-				      : alignedW;
-	const uint32_t padH = (surf->Info.Height >= m_config.height)
-				      ? std::min<uint32_t>(alignedH, surf->Info.Height)
-				      : alignedH;
-	CopyNv12WithAlignedEdgePadding(frame, surf->Data.Y, surf->Data.UV, pitch, m_config.width,
-				       m_config.height, padW, padH);
-
-	mfxStatus unmapSt = surfGuard.UnmapNow();
-	if (unmapSt != MFX_ERR_NONE) {
-		SetFatal("FrameInterface->Unmap failed: " +
-				 std::string(MfxStatusToString(unmapSt)) + " (" +
-				 std::to_string(static_cast<int>(unmapSt)) + ")",
-			 errOut);
+		mfxStatus unmapSt = surfGuard.UnmapNow();
+		if (unmapSt != MFX_ERR_NONE) {
+			SetFatal("FrameInterface->Unmap failed: " +
+					 std::string(MfxStatusToString(unmapSt)) + " (" +
+					 std::to_string(static_cast<int>(unmapSt)) + ")",
+				 errOut);
+			return false;
+		}
+	} else if (!CopySharedTexture(*texture, surf, budget, errOut)) {
 		return false;
 	}
 
-	surf->Data.TimeStamp = TsObsToMfx(frame.obsPts, m_config.fpsNum);
+	surf->Data.TimeStamp = TsObsToMfx(obsPts, m_config.fpsNum);
 	surf->Info.CropW = static_cast<mfxU16>(m_config.width);
 	surf->Info.CropH = static_cast<mfxU16>(m_config.height);
 

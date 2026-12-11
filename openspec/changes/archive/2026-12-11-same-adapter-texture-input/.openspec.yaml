@@ -1,0 +1,4 @@
+schema: spec-driven
+created: 2026-12-11
+goal: Implement a bounded same-adapter OBS GPU texture path with VPL-owned
+  encode surfaces and validate it in isolated OBS

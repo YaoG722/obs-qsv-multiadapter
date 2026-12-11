@@ -2,13 +2,13 @@
 
 Standalone **OBS Studio 33+** hardware video encoder plugin for **Windows x64** that enables explicit, reliable Intel Quick Sync Video (QSV) GPU selection in multi-adapter Intel systems (e.g., Intel Arc dGPU rendering games & OBS + Intel UHD iGPU handling video encoding) using the modern **Intel VPL 2.x** API.
 
-> **Project status (2026-12-11)** — P1 HEVC SDR raw-frame implementation is functionally verified and archived; it is not the accepted product architecture. P1.1 engineering evidence is preserved in [Draft PR #2](https://github.com/YaoG722/obs-qsv-multiadapter/pull/2). High-load Time Spy failed actual-use acceptance for both plugin configurations. Maintainer direction: establish normal same-adapter texture delivery and a credible official-QSV comparison first, then address efficient cross-adapter delivery. Major design selection is under review; no production change has yet been approved. See [AGENTS.md](AGENTS.md), [Issue #3](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3), and [report 07](docs/research/07-timespy-replay-pilot.md).
+> **Project status (2026-12-11)** — P1 raw-frame HEVC SDR remains the verified compatibility baseline. A separate same-adapter NV12 texture encoder has now been integrated and passed isolated Portable OBS recording/replay checks on the OBS-rendered Arc B580. It uses OBS's keyed-mutex handoff and copies into a VPL-owned surface before reusing the existing asynchronous encoder pipeline. In one paired full Time Spy run per encoder, B580 graphics scores were 14789 (official) and 14729 (plugin), with zero OBS render or output skips inside both graphics test windows. The plugin hooked 6.75 seconds into GT2. Report 08 §12 records capture coverage and measurement limits. The maintainer accepted the frozen Release DLL from `75df7f7` as the same-adapter comparison baseline. Cross-adapter transport and final product acceptance remain open. Research is preserved in [PR #2](https://github.com/YaoG722/obs-qsv-multiadapter/pull/2). Review the implementation in [PR #4](https://github.com/YaoG722/obs-qsv-multiadapter/pull/4). See [Issue #3](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3) and [report 08](docs/research/08-same-adapter-texture-architecture.md).
 
 ## Design Goals
 
-- **Normal hardware-encoder behavior**: Separate encoder GPU choice from data delivery; prefer GPU texture input for supported same-adapter use, research efficient cross-adapter delivery, and retain raw input only where appropriate. Compare against the working official QSV baseline, not merely isolated encoding throughput.
+- **Normal hardware-encoder behavior**: Separate encoder GPU choice from data delivery. The raw HEVC encoder remains available, while the texture HEVC encoder currently accepts same-adapter NV12 input and makes one GPU copy into a VPL-owned encode surface. Cross-adapter texture delivery is not implemented. Compare against the working official QSV baseline, not merely isolated encoding throughput.
 
-- **Independent & Coexisting**: Installed as a standalone OBS 33+ plugin (`obs-qsv-multiadapter`, encoder ID `obs_qsv_ma_hevc`); coexists cleanly alongside official `obs-qsv11` (including same-process dual concurrent encoding) without modifying `libobs` or maintaining an OBS fork.
+- **Independent & Coexisting**: Installed as a standalone OBS 33+ plugin (`obs-qsv-multiadapter`, raw ID `obs_qsv_ma_hevc`, texture ID `obs_qsv_ma_hevc_texture`); coexists cleanly alongside official `obs-qsv11` (including same-process dual concurrent encoding) without modifying `libobs` or maintaining an OBS fork.
 - **Reliable Multi-Adapter Selection**: Enumerates real Intel VPL 2.x hardware implementations via `mfxExtendedDeviceId.DeviceLUID`, cross-joined to DXGI adapters and deduplicated by physical LUID (filtering virtual display duplicates and software adapters). Persists hardware identity via `Vendor:Device:SubSys + PCI BDF` with strict three-tier deterministic resolution, and **never** silently falls back to another GPU model.
 - **Verified P1 backend (not a final architecture constraint)**: Uses `MFX_IOPATTERN_IN_VIDEO_MEMORY` with VPL internal surface allocation (`MFXMemory_GetSurfaceForEncode` + `FrameInterface->Map/Unmap/Release`). The verified P1 path explicitly maps and copies NV12 into the selected encoder's VPL surface. Per-build local measurements and their workload limits are recorded in the research reports, without implying a measured game-wide performance gain.
 - **Resource lifecycle** — A module-lifetime loader and per-instance D3D11 device/session support repeated starts. Local 25-cycle backend tests showed stable handle counts. Two 52-cycle Portable comparisons found no measurable sustained handle growth above the official x264 replay baseline within their observation windows.
@@ -37,9 +37,12 @@ Prerequisites (placed in gitignored `_refs/` and `_sandbox/`):
 - Matching `obs.lib` import library at `_sandbox/imports` (or `-DOBS_LIB_DIR=...`)
 
 Run these commands from an x64 Visual Studio Developer PowerShell so the MSVC,
-Windows SDK, and Ninja toolchain environment is available:
+Windows SDK, and Ninja toolchain environment is available. Set the console code
+page to UTF-8 before configuring so Ninja can track MSVC's localized `/showIncludes`
+output correctly:
 
 ```powershell
+chcp 65001
 cmake --preset windows-release
 cmake --build --preset windows-release
 ctest --preset windows-release
