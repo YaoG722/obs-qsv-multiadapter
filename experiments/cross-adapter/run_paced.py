@@ -28,7 +28,8 @@ name="StagingTrial"
 encoder_id=os.environ.get("STAGE_ENCODER_ID","obs_qsv_ma_stage_trial")
 adapter_id=os.environ.get("STAGE_ADAPTER_ID","pci:8086:a780:d0001458@0000:00:02.0")
 out=base/("run-"+str(int(time.time())))
-trial_env={**os.environ,"STAGE_TRACE":str(out/"trace.txt"),"STAGE_ORDER":order}
+trial_env={**os.environ,"STAGE_TRACE":str(out/"trace.txt"),
+           "STAGE_STATS":str(out/"stage-stats.txt"),"STAGE_ORDER":order}
 if encoder_id == "obs_qsv_ma_stage_trial" and "STAGE_FULL_WAIT_MS" not in trial_env:
     trial_env["STAGE_FULL_WAIT_MS"]="100"
 port=t.pick_free_localhost_port()
