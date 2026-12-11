@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Expose raw-frame video encoder contract with explicit input format boundaries
-系统 SHALL 保留 P1 普通帧视频编码器接口及其 8-bit SDR NV12 输入契约，并新增独立 OBS 编码器 ID 提供同卡 GPU NV12 纹理输入。纹理编码器 MUST 仅在 OBS 渲染适配器与显式选择的 VPL 编码适配器 LUID 相同时启动，不得静默改卡或将跨卡纹理误当作受支持输入。两种入口 SHALL 使用相同 HEVC 参数协商、设备绑定、异步编码及 packet 交付契约。
+系统 SHALL 保留 P1 普通帧视频编码器接口及其 8-bit SDR NV12 输入契约，并新增独立 OBS 编码器 ID 提供同卡 GPU NV12 纹理输入。纹理编码器 MUST 仅在 OBS 渲染适配器与显式选择的 VPL 编码适配器 LUID 相同时启动，不得静默改卡或将跨卡纹理误当作受支持输入。raw 入口 MUST 不声明 `OBS_ENCODER_CAP_PASS_TEXTURE`，两种入口 MUST 不声明 `OBS_ENCODER_CAP_DYN_BITRATE`。两种入口 SHALL 使用相同 HEVC 参数协商、设备绑定、异步编码及 packet 交付契约。
 
 #### Scenario: Convert SDR source formats via libobs while rejecting unsupported HDR/high-bit-depth in P1
 - **WHEN** OBS 视频格式为 8-bit SDR（如 `NV12`、`I420`、`BGRA`）时启动既有 raw encoder，或设为 `P010`/`I010`/`P216`/`P416` 或 `Rec. 2100 PQ/HLG` 时尝试启动任一 HEVC encoder
