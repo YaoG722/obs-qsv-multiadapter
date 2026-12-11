@@ -1,0 +1,20 @@
+--- a/src/vpl-encoder.cpp
++++ b/src/vpl-encoder.cpp
+@@ -921,7 +921,7 @@
+ 			break;
+ 		}
+ 
+-		mfxStatus iSt = MFXVideoENCODE_Init(m_session, &outParams);
++		fprintf(stderr,"requested/query ICQ %u/%u\n",inParams.mfx.ICQQuality,outParams.mfx.ICQQuality); mfxStatus iSt = MFXVideoENCODE_Init(m_session, &outParams);
+ 		if (iSt == MFX_WRN_PARTIAL_ACCELERATION) {
+ 			(void)m_ops.encodeClose(m_session);
+ 			lastFailure = "MFXVideoENCODE_Init returned MFX_WRN_PARTIAL_ACCELERATION "
+@@ -1032,7 +1032,7 @@
+ 	const size_t initialSlotBytes = ComputeInitialBitstreamSize(
+ 		config.width, config.height, actual.mfx.BufferSizeInKB, mult);
+ 
+-	m_negotiated.lowPower = actual.mfx.LowPower;
++	fprintf(stderr,"readback ICQ %u refs %u bref %u slices %u\n",actual.mfx.ICQQuality,actual.mfx.NumRefFrame,actualCo2.BRefType,actual.mfx.NumSlice); m_negotiated.lowPower = actual.mfx.LowPower;
+ 	m_negotiated.targetUsage = actual.mfx.TargetUsage;
+ 	m_negotiated.rateControl = actual.mfx.RateControlMethod;
+ 	m_negotiated.asyncDepth = std::max<mfxU16>(1, actual.AsyncDepth);

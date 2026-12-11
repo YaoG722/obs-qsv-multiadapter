@@ -244,8 +244,63 @@ This pair preserved OBS continuity in the measured graphics windows while reduci
 
 ### Same-input ICQ attribution
 
-A short standalone control decoded the bridge replay at 118.326375 s (GT1) and 202.708471 s (GT2) to two sequences of 180 2560×1440 NV12 frames. For each sequence the same executable read identical bytes and PTS 0–179 twice, once per adapter. It used the unmodified production raw-frame fill/submission logic with diagnostic prints around Query/Init and GetVideoParam in a sandbox copy. Both runs drained to 180 HEVC packets. This removes OBS capture, staging and target upload differences from the paired re-encode. Reference pixels already contain the original replay compression.
+**Finding.** The large HEVC payload difference followed the selected Intel adapter and its runtime even when a single executable supplied identical NV12 bytes, timestamps and encoder configuration to both devices. The numeric ICQ request survived negotiation on each device. This establishes a device-dependent operating point for these two scenes and driver versions. Separating silicon, firmware and driver decisions would require additional controls.
 
-Requested, Query-returned and post-Init ICQQuality were all 28 on both adapters. Readback matched for TU4, VDENC on, async depth 4, lookahead depth 0, GOP 120, ref distance 3, three references, BRefType 2 and one slice. B580 used API 2.17, UHD 770 used 2.15. Raw HEVC byte counts for B580 / UHD were 1413560 / 4299057 (GT1) and 4820842 / 8412416 (GT2), equivalent to 3.77 / 11.46 and 12.86 / 22.43 Mbps. Average FFmpeg YUV PSNR against the common decoded input was 40.33 / 43.10 and 38.55 / 39.80 dB respectively. These two operating points per GPU do not measure equal-quality coding efficiency.
+#### Original replay windows and scene matching
 
-An independent same-adapter check reused the historical report 08 paired files. Summing video packet sizes over workload seconds 15–55 gave official B580 / frozen plugin B580 rates of 3.387 / 3.366 Mbps for GT1 and 8.414 / 8.474 Mbps for GT2. These were separate benchmark playthroughs. Together with the identical-input control, the large bitrate split follows the selected adapter/runtime under ICQ, with no observed numeric ICQ handoff error. Hardware, firmware and driver rate-control contributions remain inseparable here.
+The full-load pair above compared official B580 texture (A) with the B580 → UHD 770 bridge (B). Use the logged replay start and the result package workload clock to seek each MP4. For each 3 s window, compare A against B at every integer frame offset within ±180 frames. Downscale to 48×28 grayscale with area filtering and minimize mean absolute pixel difference over every 15th frame of the 180. Both windows matched best at zero shift. Independent matches at frame indices 0, 45, 90, 135 and 179 gave B offsets of −1/−1/0/0/0 frames for GT1 and 0/0/0/0/+1 for GT2. The runs show closely matched animation progress; small changes in captured pixels, render cadence and GOP phase are possible.
+
+| Workload interval | A / B replay seek at start of short window (s) | A / B video Mbps | B/A |
+|---|---:|---:|---:|
+| GT1 [30,33) s | 286.197660 / 118.326375 | 3.967 / 14.530 | 3.66 |
+| GT2 [40,43) s | 369.330179 / 202.708471 | 14.829 / 27.875 | 1.88 |
+| GT1 [15,55) s | | 3.519 / 10.897 | 3.10 |
+| GT2 [15,55) s | | 11.446 / 21.064 | 1.84 |
+
+Sum video packet sizes selected by presentation time in each half-open interval, multiply by eight and divide by seconds and 10⁶. Both recordings contained 180 packets per short window and 2400 per long window. Audio, MP4 overhead and idle recording time are excluded. The longer windows reduce sensitivity to individual keyframes.
+
+#### Identical-input control
+
+Decode the two short windows **from B alone** to packed NV12, 2560×1440, 8-bit 4:2:0, 60 fps. Each input is 995328000 bytes. The probe reads the very same file twice, supplies the same strides and PTS 0–179 and starts a fresh encoder per invocation. The production raw-frame fill and VPL submission code handles both adapters. There is no OBS callback, cross-adapter readback or bridge upload in this control. Each invocation drained 180 packets for 180 frames. The reference is a decoded, previously compressed UHD replay; the measured distortion is the additional re-encode error.
+
+B580 used driver 32.0.101.9261 and runtime API 2.17; UHD 770 used 32.0.101.7095 and API 2.15. On both, the input and output structures of the successful Query reported ICQQuality 28, and GetVideoParam after Init returned 28. Both reported HEVC ICQ, TU4, LowPower ON, AsyncDepth 4, LookAheadDepth 0, GopPicSize 120, GopRefDist 3, IdrInterval 1, NumRefFrame 3, BRefType 2 and NumSlice 1. Readback applies to the isolated plugin backend. The original official OBS log reported ICQ 28 at the settings layer.
+
+| Common input | Target | Drained HEVC bytes | Mbps | PSNR vs input, all Y/U/V samples (dB) |
+|---|---|---:|---:|---:|
+| GT1 | B580 | 1413560 | 3.769 | 40.82485 |
+| GT1 | UHD 770 | 4299057 | 11.464 | 44.09627 |
+| GT2 | B580 | 4820842 | 12.856 | 40.97934 |
+| GT2 | UHD 770 | 8412416 | 22.433 | 43.44959 |
+
+The resulting UHD/B580 rate ratios are 3.04 and 1.75. UHD used more bits and reproduced the decoded input more closely on both samples. A comparison at equal quality needs multiple operating points on a common reference. PSNR here measures sample error and does not establish subjective quality, speed, or a general compression-efficiency ranking.
+
+**Metric correction.** The earlier mixed-input FFmpeg filter invocation in commit 677bac6 reported 40.33/43.10 and 38.55/39.80 dB. For the table above, first decode the elementary stream to NV12 in display order and check its byte length. Compare frame n with reference frame n directly: PSNR = 10 log10(255² × sample count / sum of squared byte differences). The four sums in table order are 5352564893, 2520113365, 5165500768 and 2924745160; each denominator for mean squared error is 995328000 samples. An independent FFmpeg comparison of the two raw streams at identical frame rates agreed. The correction affects the distortion figures only.
+
+#### Independent backend check
+
+The earlier official B580 / frozen plugin B580 pair in [report 08 §12](08-same-adapter-texture-architecture.md) yielded **3.387 / 3.366 Mbps** (GT1) and **8.414 / 8.474 Mbps** (GT2), selecting video packets over workload seconds [15,55). These were separate benchmark runs on one adapter. Their within-pair differences were below 1% in both windows. Together with the same-executable control this supports adapter/runtime-dependent ICQ behavior as the main explanation for the observed split. The historical pair supplies a backend cross-check; it supplies no exact causal percentage for the later live A/B pair. The replay comparison does not establish the cause of the Graphics Score change.
+
+#### Reproduction and artifact identity
+
+Use the [probe source](../../experiments/cross-adapter/icq-compare.cpp) and the [two diagnostic prints](../../experiments/cross-adapter/icq-readback.patch) on a sandbox export of c784435. Build the experiment's Release backend dependency as described above. From an x64 MSVC developer prompt compile the probe, patched src/vpl-encoder.cpp and src/vpl-runtime.cpp with /O2 /MD /EHsc /std:c++17 /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_MEAN, include the exported src and pinned libvpl api, and link the built vpl.lib plus d3d11, dxgi, dxguid, cfgmgr32, advapi32 and ole32. Actual probe binary SHA-256 was D0746A37379AC1039DD272ABED50B3B522FE3EF676915D0ABF28B92A96D5BB1C. Raw artifacts stay local in _sandbox/cross-adapter/icq and _sandbox/cross-adapter/timespy. FFmpeg build N-129746-g840e827cc0-20261209 was used.
+
+Example for GT1 in the sandbox, with the B replay path supplied as $replay. Repeat with seek 202.708471 for GT2, retaining each elementary stream under a distinct name. The example executable name matches the original local build.
+
+```powershell
+ffmpeg -v error -ss 118.326375 -i $replay -an -frames:v 180 -pix_fmt nv12 -f rawvideo gt1.nv12
+.\compare.exe B580 gt1.nv12 gt1-b580.hevc
+.\compare.exe 770 gt1.nv12 gt1-770.hevc
+ffmpeg -v error -i gt1-b580.hevc -pix_fmt nv12 -fps_mode passthrough -f rawvideo decoded.nv12
+ffmpeg -f rawvideo -pixel_format nv12 -video_size 2560x1440 -framerate 60 -i gt1.nv12 -f rawvideo -pixel_format nv12 -video_size 2560x1440 -framerate 60 -i decoded.nv12 -filter_complex "[1:v][0:v]psnr=shortest=1" -f null NUL
+```
+
+| Local artifact | SHA-256 |
+|---|---|
+| A replay, Replay 2026-12-12 00-43-51.mp4 | 665d0b2076ad558beed62f6042481129c2aea47be324e0e0e3d88dd88bb3ef6f |
+| B replay, Replay 2026-12-12 00-50-38.mp4 | 4181694dd6aa1b9fb710b200dc547e7b8af0962c74e0d90d876d987dc53ec715 |
+| GT1 common NV12 input | 424440cbc41af229743512a9e76d5802a72df4a598667ab767e9ad556309805e |
+| GT2 common NV12 input | 3d0ca716e8599ca81c7bb94a06653cef666fd69a5500e0d3293437b8b38c8843 |
+| GT1 B580 HEVC | abb389e87b47629c5f8c27ae9b678bf3eef08ff2c3d77cf93df3620856fb85f1 |
+| GT1 UHD HEVC | 6daa148210a427b90e67eead84010536c48322151d5cf6a2f47fcfef8d48b014 |
+| GT2 B580 HEVC | f9bf01b7147d09e86e5c875780716f9b9d2f63d534ee98ab42517747caf28bc1 |
+| GT2 UHD HEVC | 5f9e82c654cf8aed26868fa28252be36bb8c6ff532d97cb8b74a66a9c4f59de0 |
