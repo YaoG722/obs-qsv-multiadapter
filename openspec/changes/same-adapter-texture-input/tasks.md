@@ -10,7 +10,7 @@
 
 - [x] Build optimized Release, run unit tests, and validate OpenSpec strict. Verify incremental MSVC/Ninja header dependency tracking after correcting the localized `/showIncludes` prefix.
 - [x] Run OBS-rendered Arc B580 texture encode/decode in isolated Portable OBS. The independent native-surface probe remains the UHD 770 device-local evidence. Verify changing Y/U/V content, monotonic packet timestamps, B-frame decode, and packet continuity.
-- [ ] Verify an explicitly persisted mismatched adapter and malformed texture descriptor/handle fail clearly without COM/mutex ownership errors. The create-time LUID mismatch was observed during initial routing diagnosis, but the full negative-input matrix remains pending.
+- [x] Verify persisted UHD selection fails on the B580 render mix in real libobs. Verify null handle and a shared BGRA resource fail in the hardware backend and the original mutex key remains available.
 - [x] Run isolated Portable OBS Hybrid MP4, standalone Replay Buffer, shared-encoder, stop-one-output, and sustained texture lifecycle checks.
 - [x] Record callback/surface-acquisition observations. Defer the comparable official-QSV workload/performance comparison until a jointly agreed test plan. Do not run game/3DMark or long whole-machine tests in this change.
-- [ ] Update report 08, README, PR status/body, and test evidence to match the delivered implementation and its measured limits.
+- [x] Update report 08, README, PR status/body, and test evidence to match the delivered implementation and its measured limits.

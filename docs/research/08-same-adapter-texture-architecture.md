@@ -1,6 +1,6 @@
 # 08 · 同卡纹理输入与多适配器编码架构复评
 
-> 研究基准：仓库 `e65358b3c091390997a6bcfda492c7d84ed278c0`。项目主线决策见 [AGENTS.md](../../AGENTS.md)、[P1.1 当前设计](../../openspec/changes/p1-1-architecture-assessment/design.md) 和 [长期研究 Issue #3](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3)。本报告只作架构评估，不批准生产数据通路改造或新的整机测试。HAGS 保持开启，所有测试环境仍须隔离。
+> 研究基准：仓库 `e65358b3c091390997a6bcfda492c7d84ed278c0`。项目主线决策见 [AGENTS.md](../../AGENTS.md)、[P1.1 当前设计](../../openspec/changes/p1-1-architecture-assessment/design.md) 和 [长期研究 Issue #3](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3)。第 1–9 节保留评估与探针阶段的判断。维护者随后批准第一版同卡实现；当前实现与验收范围以第 10 节为准。HAGS 保持开启，所有测试环境仍须隔离。
 
 ## 1. 结论摘要
 
@@ -150,3 +150,18 @@ The probe did not exercise OBS shared-texture keyed-mutex acquisition/release, O
 
 Additional pinned interface references: [oneVPL 2.17 `mfxFrameSurfaceInterface`](https://github.com/intel/libvpl/blob/ec718e8ede859f16d29c3cdeba3a3025031bc83d/api/vpl/mfxstructures.h), [oneVPL error handling guidance](https://github.com/intel/libvpl/blob/ec718e8ede859f16d29c3cdeba3a3025031bc83d/doc/spec/source/programming_guide/VPL_prg_err.rst), [D3D11 `Flush`](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11devicecontext-flush), and [D3D11 event queries](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ne-d3d11-d3d11_query).
 
+
+## 10. 同卡 OBS 集成与隔离回归
+
+研究阶段最后一个源码版本为 `e2311b6`。实现版本为 `d1e7cb053b84dfd51ef8b92eea1d99d7254c4ee8`。使用单独的纹理 ID 便于手工指定输入路径，保存的原 raw encoder ID 仍可直接用于对照。纹理入口选择与 OBS render LUID 相同且支持 HEVC 的设备；显式保存异卡时启动失败。创建时检查 NV12 texture mix 和缩放方式，避免 libobs 在纹理不可用时转入普通帧回调。
+
+每次回调先获取 VPL 内部表面，检查源 NV12 尺寸、目标未锁定及单层 D3D11 纹理，再按 OBS 传入的 key 获取 mutex，提交一次 GPU copy，释放到 OBS 指定的下一 key，复用原异步任务、B 帧时间戳及 packet 流程。OBS 在回调失败后也会沿用返回的 key，故释放成功前保持原 key。获取 mutex 使用剩余无进展预算，只接受 S_OK。没有引入第二套帧队列。参考[上游 GPU encode loop](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/libobs/obs-video-gpu-encode.c)。
+
+**回归条件与复现。** Windows、驱动、VPL 与 §9 同机；OBS 33.0.3 Portable 日志确认 B580 渲染、HAGS 开启、同一 B580 VPL 设备、实际 texture 入口。使用 windows-release clean build；构建件与实际 Portable DLL 的 SHA256 均为 `B02D7CA0E16D632D953916D6719ADCAA029370E1373F1688B5DA372CB67BEACF`。早期增量构建出现堆损坏；Ninja 头文件依赖表为空，插件与核心库可能使用不同的类布局。当机本地化 MSVC /showIncludes 前缀被 CMake 错误解码。修正后插件对象记录 60 项依赖，仅使用完整重建件作验收。
+
+- Release CTest 两项通过。真实 libobs host 从 Portable 的 bin/64bit 运行，断言 B580 渲染时显式 UHD 配置启动失败且错误指出 LUID；原 raw 集成回归通过。`qsv_ma_hw_tests --texture-rejection` 分别传入空 handle 与真实 BGRA keyed-mutex 纹理，两者均得到期望的 fatal 错误，独立检查拒绝后原 key 仍可获取。
+- 将 Release package 部署至项目内 Portable 后运行 `python tests/integration/run_portable_obs_suite.py --mode e2e --encoder-id obs_qsv_ma_hevc_texture --out-dir _sandbox/test-out/texture-marker`。输入为循环 1440p60 testsrc2 加每八帧变化的颜色标记，SDR 709 limited，ICQ 28，TU4，LowPower ON，AsyncDepth 4，GopRefDist 3。解码和媒体验证在 OBS 退出后执行。
+- Hybrid MP4、独立回放、共享录制、停止录制后保存的回放、持续录制分别有 264、244、115、626、893 个视频包。五份均通过 HEVC 与四轨 AAC 解码、时间戳和轨时长检查；每六帧抽取的 Y/U/V 均随时间变化。逐帧解码的颜色阶段依次循环，五份分别覆盖 34、32、15、80、113 段。该标记能发现错色、倒序和跳过整个阶段；同一八帧阶段内部的细微重复仍可能通过。
+- 持续 15 秒窗口中 OBS 输出总帧 901、编码跳帧 0、渲染跳帧增量 0、60.00 fps。三段 OBS gpu_encode_frame 中位数 1.292–1.309 ms，P99 2.276–2.412 ms，最大 10.644 ms。这些是回调墙钟用时，GPU copy 完成延迟须通过独立 GPU 计时判断。
+- 两个编码实例的首个 300 帧窗口分别有四次 GetSurfaceForEncode 超过 1 ms，最大 4.059 和 4.959 ms。后续窗口回到微秒级；获取 surface 期间的显式 oldest-task 同步记录为零。分布与启动期分配及后续复用一致，驱动内部分配原因未经追踪；此计时只覆盖 surface 获取阶段。当前数据支持沿用已有队列。
+- 原始输出在 `_sandbox/test-out/texture-marker/e2e_texture/`，验证摘要在 `_sandbox/texture-marker.log`，OBS 日志在 `_sandbox/obs-portable/config/obs-studio/logs/2026-12-11 20-11-11.txt`。UHD 770 的本地纹理证据仍限于 §9。实际游戏帧时间、相对官方 QSV 的性能和画质、跨卡传输均需另行验证。建议下一次共同确认的比较固定同一 B580、场景、录制配置与输出格式，先核对两组协商参数，再比较帧时间、输出连续性、体积与画质。
