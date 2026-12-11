@@ -2,12 +2,12 @@
 
 ## Why
 
-当 OBS 用 B580 渲染时，维护者需要将 HEVC 编码交给显式选择的 UHD 770，同时可靠地录制和保存回放。独立源端 Staging 已通过动态内容、一次完整图形负载配对和短前端事件重启验证，值得收敛为可持续开发的首个实现。[研究复审](../../../docs/research/10-staging-baseline-review.md)
+当 OBS 用 B580 渲染时，维护者需要将 HEVC 编码交给显式选择的 UHD 770，同时可靠地录制和保存回放。独立源端 Staging 已通过动态内容、一次完整图形负载配对和短前端事件重启验证，值得收敛为可持续开发的首个实现。[研究复审](../../../docs/research/cross-adapter/10-staging-baseline-review.md)
 
 ## What Changes
 
 - 扩展现有 HEVC texture ID，在已验证的跨卡 NV12 布局上支持所选编码设备，同卡继续走原生 GPU 复制。
-- 对已有 raw 和 texture 配置保留具体设备选择，明确无保存值时两种入口各自的默认和失败边界。
+- **BREAKING · 待维护者确认**：建议只注册 `obs_qsv_ma_hevc_texture`；现有 texture 配置继续解析显式设备键，旧 Raw ID 需在 OBS 高级输出中手动重选并核实 GPU 和编码参数。保留后端独立 NV12 平面输入与历史实验。[入口取舍与配置证据](../../../docs/adr/0004-hevc-entry.md)
 - 将一次回调延后的帧、key 交接、输出停止及重建纳入隔离验收，建立冷启动到首包的可复核记录。保留研究补丁与冻结产物作为对照。
 
 ## Capabilities
@@ -18,8 +18,9 @@
 
 ### Modified Capabilities
 
-- `obs-plugin-integration` 扩展纹理回调的可接受适配器组合、正常及失败交接、回放与共享输出行为。
-- `adapter-selection` 区分 raw 与 texture 的初次预选，在属性与创建时一致处理未保存、不可用以及显式选择。
+- `obs-plugin-integration` 更新公开 ID、官方并发和输入格式边界，覆盖同卡及跨卡的交接、回放与共享输出。
+- `adapter-selection` 统一 HEVC 入口的初次预选，在属性与创建时一致处理未保存、不可用以及显式选择。
+- `vpl-hevc-encoding` 明确接收输入、延后提交与已受理未交付尾包的区别。
 
 ## Impact
 

@@ -1,31 +1,42 @@
-## MODIFIED Requirements
+## REMOVED Requirements
 
 ### Requirement: Expose raw-frame video encoder contract with explicit input format boundaries
-系统 SHALL 保留 P1 普通帧视频编码器接口及其 8-bit SDR NV12 输入契约，通过既有独立 texture ID 提供同卡 GPU NV12 输入，并在受支持的跨卡组合上将 OBS 纹理的可见内容与原始时间戳交给已选编码 GPU。raw 入口 MUST 不声明 `OBS_ENCODER_CAP_PASS_TEXTURE`，两种入口 MUST 不声明 `OBS_ENCODER_CAP_DYN_BITRATE`。两种入口 SHALL 使用相同 HEVC 参数协商、设备绑定、异步编码及 packet 交付契约。
+**Reason**: 受支持的 OBS 录制和回放统一通过 GPU 纹理交付，普通帧产品入口在目标高负载下影响连续性。
+**Migration**: 保留既有 texture ID。旧 Raw 用户在高级输出重选编码器、GPU 和有效参数并保存。后端逐平面输入及历史证据仍可独立使用。
 
-#### Scenario: Convert SDR source formats via libobs while rejecting unsupported HDR/high-bit-depth in P1
-- **WHEN** OBS 视频格式为 8-bit SDR（如 `NV12`、`I420`、`BGRA`）时启动既有 raw encoder，或设为 `P010`/`I010`/`P216`/`P416` 或 `Rec. 2100 PQ/HLG` 时尝试启动任一 HEVC encoder
-- **THEN** raw encoder 的 8-bit SDR 输入 SHALL 通过 `get_video_info` 协商为 `NV12`；纹理 encoder SHALL 只接收 OBS 转换后的 NV12 8-bit SDR texture；10-bit/16-bit 或 HDR 输入 MUST 清晰失败并通过 `obs_encoder_set_last_error()` 告知仅支持 8-bit SDR NV12
+## MODIFIED Requirements
 
-#### Scenario: Separate verification for Recording, Replay Buffer, and shared-encoder concurrency
-- **WHEN** 在隔离 Portable OBS 中分别运行文件录制（`mp4_output` Hybrid MP4）、独立回放缓冲（`replay_buffer` 多音轨）以及“录制 + 回放共享同一 raw 或 texture encoder 实例并先停止其中一方”
-- **THEN** 文件录制与回放保存 MUST 各自产出可独立解码、音画同步的有效视频文件，且共享编码器场景下停止一方不得破坏另一方持续输出
+### Requirement: Coexist cleanly with official obs-qsv11 under OBS Studio 33+
+系统 SHALL 在 OBS Studio 33+ Windows x64 用独立模块、唯一的 `obs_qsv_ma_hevc_texture`、本地化命名空间与日志前缀提供插件 HEVC，支持与官方 `obs-qsv11` 同进程并发、分别停止和干净卸载。
 
-#### Scenario: Preserve raw-frame encoder behavior
-- **WHEN** 用户选中既有 `obs_qsv_ma_hevc` 编码器并输入 8-bit SDR 内容
-- **THEN** 编码器 SHALL 继续通过 `encode` 普通帧回调协商 NV12 并正常编码；其 ID、属性及已验证的停止/回放行为保持兼容
+#### Scenario: Both official obs-qsv11 and standalone plugin load and encode concurrently
+- **WHEN** 在隔离 OBS 33.0.3 中使官方同卡 QSV 与本插件同时编码同一 NV12 GPU mix，并核实两者均使用纹理输入
+- **THEN** 两个实例 MUST 按当次 key 完成交接，均交付有效包；停止其中一个后另一实例仍能编码，退出时各自释放资源
+
+## ADDED Requirements
+
+### Requirement: Select the HEVC GPU through one OBS texture encoder
+系统 SHALL 仅注册既有 `obs_qsv_ma_hevc_texture` 作为插件的 HEVC 入口，使用活动 NV12 GPU texture，支持显式同卡和受支持的跨卡组合，按公共 HEVC 参数、设备、时间戳及 packet 契约编码。该入口 MUST 声明 `OBS_ENCODER_CAP_PASS_TEXTURE`，不得声明 `OBS_ENCODER_CAP_DYN_BITRATE` 或 reroute 到普通帧。
+
+#### Scenario: Select the existing texture ID or reopen a legacy profile
+- **WHEN** 枚举插件 HEVC，或打开存有旧 `obs_qsv_ma_hevc` 的隔离配置
+- **THEN** 插件 MUST 只提供 texture ID，不注册旧 ID 的别名、不改写 profile。用户 SHALL 能显式重选 GPU 和质量、保存重开并通过正常录制与回放验证所选设备
+
+#### Scenario: Reject output without an active NV12 texture
+- **WHEN** 当前 encoder mix 无活动 NV12 GPU texture，或启用输出缩放而仅能在 CPU 上完成
+- **THEN** 创建 MUST 明确失败并说明需要 NV12 GPU 纹理及兼容的缩放设置，禁止通过注册普通帧 consumer 继续
 
 #### Scenario: Encode an OBS NV12 texture on the selected render adapter
 - **WHEN** 用户选中纹理 encoder，OBS 提供 NV12 GPU texture，且 OBS render adapter LUID 与保存设备对应的 VPL LUID 一致
 - **THEN** OBS SHALL 通过 `encode_texture2` 交付纹理；插件 MUST 等待指定 keyed-mutex key、将纹理内容复制到 VPL 管理的内部 NV12 encode surface、按 OBS 契约释放下一个 key，并用原始 PTS 提交现有异步编码管线；输出 SHALL 连续、可解码且图像内容及帧序正确
 
 #### Scenario: Deliver supported cross-adapter NV12 on the explicit encoder GPU
-- **WHEN** OBS 在 B580 上提供经验证布局的 2560×1440、8-bit SDR NV12 纹理，用户在既有 texture encoder 显式选择 UHD 770
-- **THEN** 插件 MUST 在所选 UHD 上编码且只注册纹理输入，逐帧遵守 OBS key 交接；第一帧可成功且无包，延后提交的每帧 MUST 保有其可见 Y/UV 和原始 PTS，每次回调至多交付一个包
+- **WHEN** OBS 在已识别的源 GPU 上提供可安全交付的 8-bit SDR NV12 纹理，用户显式选择另一张可用的 HEVC GPU（首个验收组合为 B580 → UHD 770、2560×1440）
+- **THEN** 插件 MUST 在所选设备上编码且只注册纹理输入，逐帧遵守 OBS key 交接；第一帧可成功且无包，延后提交的每帧 MUST 保有其可见 Y/UV 和原始 PTS，每次回调至多交付一个包
 
-#### Scenario: Reject texture input on a different render adapter
+#### Scenario: Reject a cross-adapter combination without source access
 - **WHEN** 用户选择跨卡编码，但当前源设备无法建立独立 reader 或该组合未通过所需的资源能力检查
-- **THEN** 编码器 MUST 说明失败的源/目标及原因，保留原选择；启动失败后仍可由用户显式选择其他受支持入口
+- **THEN** 编码器 MUST 说明失败的源/目标及原因，保留原选择；允许用户在输出设置中修改选择
 
 #### Scenario: Reject unsupported texture layout or source device
 - **WHEN** 源 GPU 无法确定、无法打开其共享资源、目标不能安全接收该布局，或输入不满足 NV12/尺寸契约
