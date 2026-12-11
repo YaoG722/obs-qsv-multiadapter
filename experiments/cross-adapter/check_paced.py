@@ -12,10 +12,12 @@ for line in (out/"trace.txt").read_text().splitlines():
     else:
         groups[-1][2].append(list(map(int,line.split())))
 sequences=[]
+colors=[]
 for count,tail,rows in groups:
     consumed=[r for r in rows if r[7]>=0]
     if len(rows)!=count or [r[7] for r in consumed]!=[r[0] for r in rows[:count-tail]]:
         raise ValueError("FIFO mismatch")
+    colors.append({r[7]:r[15:17] for r in consumed if len(r)>=18})
     markers={r[7]:r[9] for r in consumed}
     pts=sorted(r[8] for r in rows if r[8]>=0)
     if len(set(pts))!=len(pts): raise ValueError("duplicate packet timestamp")
@@ -42,4 +44,18 @@ for path in sorted(out.glob("*.mp4")):
     matches=[(session,offset) for session,seq in enumerate(sequences) for offset in seq
              if all(seq.get(offset+t-ticks[0])==m for t,m in zip(ticks,decoded))]
     if not decoded or not matches: raise ValueError(f"display PTS/content mismatch: {path.name}")
+    if colors[0]:
+        # Nearest-neighbour reduction; chroma is spatially uniform in this clip.
+        planar=subprocess.check_output([sys.argv[2],"-v","error","-xerror","-i",str(path),"-an",
+            "-vf","scale=20:4:flags=neighbor,format=yuv420p","-fps_mode","passthrough","-f","rawvideo","-"])
+        if len(planar)!=len(decoded)*120: raise ValueError("chroma frame count")
+        errors=[]
+        for session,offset in matches:
+            src=[colors[session][offset+t-ticks[0]] for t in ticks]
+            if min(len(set(plane)) for plane in zip(*src))<4: raise ValueError("static chroma")
+            err=max(abs(pair[c]-planar[i*120+80+c*20+15])
+                    for i,pair in enumerate(src) for c in (0,1))
+            errors.append(err)
+        if min(errors)>4: raise ValueError(f"chroma mismatch: {errors}")
+        print("peak sampled U/V error",min(errors))
     print(path.name,len(decoded),"match",matches,"missing display slots",int(ticks[-1]-ticks[0]+1)-len(ticks))

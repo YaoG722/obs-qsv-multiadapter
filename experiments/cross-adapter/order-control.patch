@@ -1,0 +1,55 @@
+diff --git a/src/vpl-encoder.cpp b/src/vpl-encoder.cpp
+index 781c6ba..bc46815 100644
+--- a/src/vpl-encoder.cpp
++++ b/src/vpl-encoder.cpp
+@@ -1192,6 +1192,42 @@ bool VplEncoder::Init(const AdapterInfo &adapter, const EncoderConfig &config, s
+ 		Close();
+ 		return false;
+ 	}
++    static unsigned trialInstance=0;
++    const char *order=std::getenv("STAGE_ORDER");
++    const unsigned instance=trialInstance++;
++    if (!order || instance>=std::strlen(order)) return false;
++    if (order[instance]=='1') {
++    // Experimental non-VPL first touch, never submitted to the encoder.
++    auto start=std::chrono::steady_clock::now();
++    auto lap=[&]() {
++        auto now=std::chrono::steady_clock::now();
++        auto ms=std::chrono::duration<double,std::milli>(now-start).count();
++        start=now;
++        return ms;
++    };
++    D3D11_TEXTURE2D_DESC d{};
++    d.Width=2560; d.Height=1440; d.Format=DXGI_FORMAT_NV12;
++    d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
++    ComPtr<ID3D11Texture2D> ordinary;
++    ComPtr<ID3D11Query> event;
++    D3D11_QUERY_DESC query{D3D11_QUERY_EVENT,0};
++    std::vector<uint8_t> gray(d.Width*d.Height*3/2,128);
++    if (FAILED(m_d3dDevice->CreateTexture2D(&d,nullptr,&ordinary)) ||
++        FAILED(m_d3dDevice->CreateQuery(&query,&event))) return false;
++    double setup=lap();
++    m_d3dContext->UpdateSubresource(ordinary.Get(),0,nullptr,gray.data(),d.Width,0);
++    double update=lap();
++    m_d3dContext->End(event.Get());
++    m_d3dContext->Flush();
++    HRESULT hr;
++    while ((hr=m_d3dContext->GetData(event.Get(),nullptr,0,D3D11_ASYNC_GETDATA_DONOTFLUSH))==S_FALSE) {
++        if (std::chrono::steady_clock::now()-start>std::chrono::seconds(2)) return false;
++        Sleep(1);
++    }
++    if (hr!=S_OK) return false;
++    Log(LogLevel::Info,"ordinary NV12 setup/update/event ms "+std::to_string(setup)+" "+
++        std::to_string(update)+" "+std::to_string(lap())+" tid="+std::to_string(GetCurrentThreadId()));
++    }
+ 	return true;
+ }
+ 
+@@ -1631,6 +1667,7 @@ bool VplEncoder::EncodeFrameInternal(int64_t obsPts, const RawNv12Frame *rawFram
+ 
+ 	if (rawFrame) {
+ 		trialClock.mark(0);
++        if (obsPts==0) Log(LogLevel::Info,"first submission tid="+std::to_string(GetCurrentThreadId()));
+         mfxHDL handle{};
+         mfxResourceType type{};
+         if (!surf->FrameInterface->GetNativeHandle ||

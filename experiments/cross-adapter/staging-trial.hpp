@@ -20,7 +20,7 @@ class StagingTrial {
         int64_t input, consumed = -1, packet = -1;
         uintptr_t handle;
         std::array<int,5> stages{};
-        int acquireUs{}, releaseUs{}, mapUs{}, backendUs{}, depth{}, marker = -1;
+        int acquireUs{}, releaseUs{}, mapUs{}, backendUs{}, depth{}, u{}, v{}, marker = -1;
     };
     Ptr<ID3D11Device> device;
     Ptr<ID3D11DeviceContext> context;
@@ -28,6 +28,7 @@ class StagingTrial {
     std::vector<Row> rows;
     size_t head{}, pending{};
     UINT width, height;
+    LONGLONG firstPacketTick{};
     static void check(HRESULT hr, const char *operation)
     {
         if (hr != S_OK)
@@ -36,6 +37,45 @@ class StagingTrial {
     static int us(Clock::time_point from)
     {
         return static_cast<int>(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-from).count());
+    }
+    bool consume(VplEncoder &encoder, EncodedPacket **packet, bool *got, std::string &err, Row &r)
+    {
+        auto &old=slots[head];
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        auto start=Clock::now();
+        HRESULT hr=context->Map(old.texture.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&mapped);
+        r.mapUs=us(start);
+        *got=false;
+        if (hr!=DXGI_ERROR_WAS_STILL_DRAWING) {
+            check(hr,"map");
+            auto y=static_cast<const uint8_t *>(mapped.pData);
+            r.marker=0;
+            for (unsigned bit=0;bit<10;++bit)
+                if (y[(height/2)*mapped.RowPitch+(bit*2+1)*width/20]>128)
+                    r.marker|=1<<bit;
+            auto uv=y+size_t(height)*mapped.RowPitch;
+            r.u=uv[(height/4)*mapped.RowPitch+width/2];
+            r.v=uv[(height/4)*mapped.RowPitch+width/2+1];
+            RawNv12Frame frame{y,mapped.RowPitch,y+size_t(height)*mapped.RowPitch,mapped.RowPitch,old.pts};
+            start=Clock::now();
+            bool ok=encoder.EncodeFrame(frame,packet,got,&err);
+            r.stages=trialTimes;
+            context->Unmap(old.texture.Get(),0);
+            r.backendUs=us(start);
+            if (!ok) return false;
+            r.consumed=old.pts;
+            if (*got) {
+                r.packet=(*packet)->pts;
+                if (!firstPacketTick) {
+                    LARGE_INTEGER tick;
+                    QueryPerformanceCounter(&tick);
+                    firstPacketTick=tick.QuadPart;
+                }
+            }
+            head=(head+1)%slots.size();
+            --pending;
+        }
+        return true;
     }
 public:
     StagingTrial(uint64_t luid, UINT w, UINT h) : width(w), height(h)
@@ -63,18 +103,24 @@ public:
                 out<<r.input<<' '<<r.handle<<' '<<r.acquireUs<<' '<<r.releaseUs<<' '<<r.mapUs<<' '
                    <<r.backendUs<<' '<<r.depth<<' '<<r.consumed<<' '<<r.packet<<' '<<r.marker;
                 for (int value:r.stages) out<<' '<<value;
-                out<<'\n';
+                out<<' '<<r.u<<' '<<r.v<<' '<<firstPacketTick<<'\n';
             }
         }
     }
     bool encode(VplEncoder &encoder, const SharedNv12Texture &in, EncodedPacket **packet,
                 bool *got, std::string &err)
     {
-        if (pending == slots.size() || rows.size() == 2048)
+        if (rows.size() == 2048)
             throw std::runtime_error("bounded trial capacity reached");
         Row r{};
         r.input=in.obsPts;
         r.handle=reinterpret_cast<uintptr_t>(in.sharedHandle);
+        const bool wasFull=pending==slots.size();
+        if (wasFull) {
+            if (!consume(encoder,packet,got,err,r)) return false;
+            if (pending==slots.size())
+                throw std::runtime_error("all staging slots occupied; oldest still drawing");
+        }
         Ptr<ID3D11Texture2D> src;
         check(device->OpenSharedResource(in.sharedHandle,IID_PPV_ARGS(&src)),"open");
         D3D11_TEXTURE2D_DESC desc{};
@@ -95,31 +141,8 @@ public:
         r.releaseUs=us(start);
         slot.pts=in.obsPts;
         r.depth=static_cast<int>(++pending);
-        auto &old=slots[head];
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        start=Clock::now();
-        HRESULT hr=context->Map(old.texture.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&mapped);
-        r.mapUs=us(start);
-        *got=false;
-        if (hr!=DXGI_ERROR_WAS_STILL_DRAWING) {
-            check(hr,"map");
-            auto y=static_cast<const uint8_t *>(mapped.pData);
-            r.marker=0;
-            for (unsigned bit=0;bit<10;++bit)
-                if (y[(height/2)*mapped.RowPitch+(bit*2+1)*width/20]>128)
-                    r.marker|=1<<bit;
-            RawNv12Frame frame{y,mapped.RowPitch,y+size_t(height)*mapped.RowPitch,mapped.RowPitch,old.pts};
-            start=Clock::now();
-            bool ok=encoder.EncodeFrame(frame,packet,got,&err);
-            r.stages=trialTimes;
-            context->Unmap(old.texture.Get(),0);
-            r.backendUs=us(start);
-            if (!ok) return false;
-            r.consumed=old.pts;
-            if (*got) r.packet=(*packet)->pts;
-            head=(head+1)%slots.size();
-            --pending;
-        }
+        if (!wasFull && !consume(encoder,packet,got,err,r))
+            return false;
         rows.push_back(r);
         return true;
     }
