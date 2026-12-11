@@ -347,62 +347,18 @@ std::optional<AdapterInfo> SelectInitialDefaultAdapter(
 	const std::vector<AdapterInfo> &physicalAdapters, CodecKind codec,
 	std::optional<uint64_t> obsRenderLuid, std::string *reasonOut)
 {
-	std::vector<AdapterInfo> capable;
-	for (const auto &a : physicalAdapters) {
-		if (a.SupportsCodec(codec))
-			capable.push_back(a);
-	}
-	if (capable.empty()) {
-		if (reasonOut)
-			*reasonOut = "No Intel GPU supports " + std::string(CodecKindName(codec));
-		return std::nullopt;
-	}
-
-	if (obsRenderLuid.has_value() && *obsRenderLuid != 0) {
-		// Prefer a non-render iGPU first, then any non-render Intel GPU.
-		for (const auto &a : capable) {
-			if (a.luid != *obsRenderLuid && !a.isDiscrete) {
-				if (reasonOut) {
-					*reasonOut = "Preselected non-OBS-render integrated Intel GPU '" +
-						     a.displayLabel + "'";
-				}
-				return a;
+	if (obsRenderLuid && *obsRenderLuid != 0) {
+		for (const auto &adapter : physicalAdapters) {
+			if (adapter.luid == *obsRenderLuid && adapter.SupportsCodec(codec)) {
+				if (reasonOut)
+					*reasonOut = "Preselected OBS render GPU '" + adapter.displayLabel + "'";
+				return adapter;
 			}
 		}
-		for (const auto &a : capable) {
-			if (a.luid != *obsRenderLuid) {
-				if (reasonOut) {
-					*reasonOut = "Preselected non-OBS-render Intel GPU '" +
-						     a.displayLabel + "'";
-				}
-				return a;
-			}
-		}
-		if (reasonOut) {
-			*reasonOut = "Only the OBS render Intel GPU supports " +
-				     std::string(CodecKindName(codec)) + "; preselected '" +
-				     capable[0].displayLabel + "'";
-		}
-		return capable[0];
 	}
-
-	// Deterministic fallback when OBS video is uninitialized or render LUID lookup fails.
-	for (const auto &a : capable) {
-		if (!a.isDiscrete) {
-			if (reasonOut) {
-				*reasonOut = "OBS render GPU LUID unavailable; deterministically "
-					     "preselected integrated Intel GPU '" +
-					     a.displayLabel + "'";
-			}
-			return a;
-		}
-	}
-	if (reasonOut) {
-		*reasonOut = "OBS render GPU LUID unavailable; deterministically preselected first "
-			     "capable Intel GPU '" +
-			     capable[0].displayLabel + "'";
-	}
-	return capable[0];
+	if (reasonOut)
+		*reasonOut = "Select an encoding GPU explicitly because the OBS render GPU is unavailable or unsupported";
+	return std::nullopt;
 }
 
 bool FindDxgiAdapterByLuid(uint64_t luid, ComPtr<IDXGIAdapter1> &outAdapter, std::string *errOut)

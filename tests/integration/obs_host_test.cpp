@@ -2,11 +2,11 @@
 // Real libobs 33.0.3 host integration test (run with working directory = <obs-portable>/bin/64bit).
 // Verifies:
 //   1. B3 first-run adapter_id materialization + unavailable saved key UI preservation & hard fail
-//   2. Q3 same-process concurrent dual-encode of official obs_qsv11_hevc + obs_qsv_ma_hevc + B1 tail comparison
-//   3. S3 shared-encoder concurrency (2 outputs sharing 1 obs_qsv_ma_hevc; stop 1st -> 2nd continues)
+//   2. Q3 same-process concurrent dual-encode of official obs_qsv11_hevc + obs_qsv_ma_hevc_texture + B1 tail comparison
+//   3. S3 shared-encoder concurrency (2 outputs sharing 1 obs_qsv_ma_hevc_texture; stop 1st -> 2nd continues)
 //   4. Task 4.3 VBR & CQP smoke via real libobs
 //   5. Q2 real frame_rate_divisor=2 (60fps -> 30fps effective, PTS step=2, monotonic DTS)
-//   6. S1 8-bit SDR BGRA->NV12 conversion & 10-bit P010 / HDR PQ rejection
+//   6. S1 No-active-NV12 rejection & 10-bit P010 / HDR PQ rejection
 
 #include <windows.h>
 #include <obs.h>
@@ -253,10 +253,6 @@ int main(int argc, char **argv)
 		std::cerr << "obs_startup failed\n";
 		return 1;
 	}
-	if (!ResetObsVideo(2560, 1440, 60, 1, VIDEO_FORMAT_NV12, VIDEO_CS_709)) {
-		obs_shutdown();
-		return 1;
-	}
 
 	RegisterTestSinkOutput();
 
@@ -268,32 +264,63 @@ int main(int argc, char **argv)
 		   "Failed to load obs-qsv-multiadapter.dll");
 	obs_post_load_modules();
 
+	bool foundLegacy = false;
+	const char *encoderId = nullptr;
+	for (size_t i = 0; obs_enum_encoder_types(i, &encoderId); ++i)
+		foundLegacy |= std::strcmp(encoderId, "obs_qsv_ma_hevc") == 0;
+	TEST_CHECK(!foundLegacy, "Legacy Raw encoder must be absent from registration");
+	obs_data_t *earlySettings = obs_encoder_defaults("obs_qsv_ma_hevc_texture");
+	obs_properties_t *earlyProperties = obs_get_encoder_properties("obs_qsv_ma_hevc_texture");
+	obs_properties_apply_settings(earlyProperties, earlySettings);
+	TEST_CHECK(!obs_data_has_user_value(earlySettings, "adapter_id"),
+		   "Properties before video initialization must leave the GPU unselected");
+	obs_properties_destroy(earlyProperties);
+	obs_data_release(earlySettings);
+	if (!ResetObsVideo(2560, 1440, 60, 1, VIDEO_FORMAT_NV12, VIDEO_CS_709)) {
+		obs_shutdown();
+		return 1;
+	}
+
 	// ---- Test 1: UI First-Run Persistence & Unavailable Saved Key Preservation (B3) ----
 	std::cout << "\n=== Test 1: Adapter Persistence & Unavailable Key Preservation (B3) ===\n";
 	{
-		obs_data_t *freshSettings = obs_encoder_defaults("obs_qsv_ma_hevc");
+		obs_data_t *freshSettings = obs_encoder_defaults("obs_qsv_ma_hevc_texture");
 		TEST_CHECK(freshSettings != nullptr, "obs_encoder_defaults returned null");
 		TEST_CHECK(!obs_data_has_user_value(freshSettings, "adapter_id"),
 			   "Fresh defaults should not have user value before UI apply");
 
-		obs_properties_t *props = obs_get_encoder_properties("obs_qsv_ma_hevc");
+		obs_properties_t *props = obs_get_encoder_properties("obs_qsv_ma_hevc_texture");
 		obs_properties_apply_settings(props, freshSettings);
 		TEST_CHECK(obs_data_has_user_value(freshSettings, "adapter_id"),
 			   "Applying properties on unset profile must materialize concrete adapter_id");
 		const char *matKey = obs_data_get_string(freshSettings, "adapter_id");
 		std::cout << "  Materialized first-run adapter_id: " << (matKey ? matKey : "(null)")
 			  << "\n";
-		TEST_CHECK(matKey && std::strstr(matKey, "pci:8086:a780:") != nullptr,
-			   "First-run materialized adapter_id should be UHD 770 while OBS renders on B580");
+		TEST_CHECK(matKey && std::strstr(matKey, "pci:8086:e20b:") != nullptr,
+			   "First-run materialized adapter_id should match B580 rendering");
+		obs_property_t *available = obs_properties_get(props, "adapter_id");
+		std::string crossKey;
+		for (size_t i = 0; i < obs_property_list_item_count(available); ++i) {
+			const char *key = obs_property_list_item_string(available, i);
+			if (key && matKey && std::strcmp(key, matKey) != 0)
+				crossKey = key;
+		}
+		TEST_CHECK(!crossKey.empty(), "Expected a second HEVC GPU on the test host");
+		obs_data_set_string(freshSettings, "adapter_id", crossKey.c_str());
+		obs_properties_apply_settings(props, freshSettings);
+		TEST_CHECK(crossKey == obs_data_get_string(freshSettings, "adapter_id"),
+			   "Explicit cross-adapter GPU must survive property refresh");
 		obs_encoder_t *textureEncoder = obs_video_encoder_create("obs_qsv_ma_hevc_texture",
-									  "texture_mismatch", freshSettings, nullptr);
+			"cross_adapter", freshSettings, nullptr);
 		obs_encoder_set_video(textureEncoder, obs_get_video());
 		PacketRecorder textureRecorder{};
-		obs_output_t *textureOutput = CreateSinkForEncoder("texture_mismatch_sink", textureEncoder, &textureRecorder);
-		bool textureStarted = obs_output_start(textureOutput);
-		const char *textureError = obs_encoder_get_last_error(textureEncoder);
-		TEST_CHECK(!textureStarted && textureError && std::strstr(textureError, "LUID"),
-			   "Texture encoder must reject the persisted UHD adapter on a B580 render mix");
+		obs_output_t *textureOutput = CreateSinkForEncoder("cross_adapter_sink", textureEncoder, &textureRecorder);
+		TEST_CHECK(obs_output_start(textureOutput), "Explicit cross-adapter encoder should start");
+		std::this_thread::sleep_for(std::chrono::milliseconds(1800));
+		obs_output_stop(textureOutput);
+		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+		TEST_CHECK(textureRecorder.ptsList.size() >= 50 && textureRecorder.dtsMonotonic,
+			   "Cross-adapter encoder should deliver ordered packets");
 		obs_output_release(textureOutput);
 		obs_encoder_release(textureEncoder);
 		obs_properties_destroy(props);
@@ -302,7 +329,7 @@ int main(int argc, char **argv)
 		const char *fakeKey = "pci:8086:dead:12345678@0000:09:00.0";
 		obs_data_t *badSettings = obs_data_create();
 		obs_data_set_string(badSettings, "adapter_id", fakeKey);
-		obs_properties_t *props2 = obs_get_encoder_properties("obs_qsv_ma_hevc");
+		obs_properties_t *props2 = obs_get_encoder_properties("obs_qsv_ma_hevc_texture");
 		obs_properties_apply_settings(props2, badSettings);
 
 		const char *afterKey = obs_data_get_string(badSettings, "adapter_id");
@@ -324,7 +351,7 @@ int main(int argc, char **argv)
 		obs_properties_destroy(props2);
 
 		obs_encoder_t *badEnc =
-			obs_video_encoder_create("obs_qsv_ma_hevc", "test_unavail", badSettings,
+			obs_video_encoder_create("obs_qsv_ma_hevc_texture", "test_unavail", badSettings,
 						 nullptr);
 		obs_encoder_set_video(badEnc, obs_get_video());
 		PacketRecorder badRec{};
@@ -338,8 +365,8 @@ int main(int argc, char **argv)
 		obs_data_release(badSettings);
 	}
 
-	// ---- Test 2: Concurrent Official obs_qsv11_hevc + obs_qsv_ma_hevc (Q3 & B1 Tail) ----
-	std::cout << "\n=== Test 2: Concurrent Dual Encode (obs_qsv11_hevc + obs_qsv_ma_hevc) ===\n";
+	// ---- Test 2: Concurrent Official obs_qsv11_hevc + obs_qsv_ma_hevc_texture (Q3 & B1 Tail) ----
+	std::cout << "\n=== Test 2: Concurrent Dual Encode (obs_qsv11_hevc + obs_qsv_ma_hevc_texture) ===\n";
 	{
 		obs_data_t *maSettings = obs_data_create();
 		obs_data_set_string(maSettings, "rate_control", "ICQ");
@@ -355,7 +382,7 @@ int main(int argc, char **argv)
 		obs_data_set_int(qsvSettings, "bframes", 2);
 
 		obs_encoder_t *encMa =
-			obs_video_encoder_create("obs_qsv_ma_hevc", "dual_ma_hevc", maSettings,
+			obs_video_encoder_create("obs_qsv_ma_hevc_texture", "dual_ma_hevc", maSettings,
 						 nullptr);
 		obs_encoder_t *encOfficial =
 			obs_video_encoder_create("obs_qsv11_hevc", "dual_official_qsv", qsvSettings,
@@ -369,13 +396,21 @@ int main(int argc, char **argv)
 			CreateSinkForEncoder("sink_official", encOfficial, &recOfficial);
 
 		TEST_CHECK(obs_output_start(outOfficial), "Failed to start official obs_qsv11_hevc");
-		TEST_CHECK(obs_output_start(outMa), "Failed to start obs_qsv_ma_hevc concurrently");
+		TEST_CHECK(obs_output_start(outMa), "Failed to start obs_qsv_ma_hevc_texture concurrently");
 		std::this_thread::sleep_for(std::chrono::milliseconds(2500));
 		obs_output_stop(outMa);
+		size_t officialBefore = 0;
+		{
+			std::lock_guard<std::mutex> lock(recOfficial.mtx);
+			officialBefore = recOfficial.ptsList.size();
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(700));
 		obs_output_stop(outOfficial);
+		TEST_CHECK(recOfficial.ptsList.size() >= officialBefore + 20,
+			   "Official texture consumer stopped after plugin consumer stopped");
 		std::this_thread::sleep_for(std::chrono::milliseconds(300));
 
-		std::cout << "  obs_qsv_ma_hevc: pkts=" << recMa.ptsList.size()
+		std::cout << "  obs_qsv_ma_hevc_texture: pkts=" << recMa.ptsList.size()
 			  << ", idr=" << recMa.keyframeCount << ", dtsMono=" << recMa.dtsMonotonic
 			  << ", lastPTS=" << (recMa.ptsList.empty() ? -1 : recMa.ptsList.back())
 			  << "\n";
@@ -386,12 +421,27 @@ int main(int argc, char **argv)
 			  << (recOfficial.ptsList.empty() ? -1 : recOfficial.ptsList.back()) << "\n";
 
 		TEST_CHECK(recMa.ptsList.size() >= 100 && recMa.dtsMonotonic,
-			   "obs_qsv_ma_hevc dual-encode invalid");
+			   "obs_qsv_ma_hevc_texture dual-encode invalid");
 		TEST_CHECK(recOfficial.ptsList.size() >= 100 && recOfficial.dtsMonotonic,
 			   "obs_qsv11_hevc dual-encode invalid");
 
 		std::set<int64_t> maPtsSet(recMa.ptsList.begin(), recMa.ptsList.end());
-		TEST_CHECK(maPtsSet.size() == recMa.ptsList.size(), "Duplicate PTS in obs_qsv_ma_hevc");
+		TEST_CHECK(maPtsSet.size() == recMa.ptsList.size(), "Duplicate PTS in obs_qsv_ma_hevc_texture");
+
+		TEST_CHECK(obs_output_start(outMa), "Restart plugin for reverse stop order");
+		TEST_CHECK(obs_output_start(outOfficial), "Restart official for reverse stop order");
+		std::this_thread::sleep_for(std::chrono::milliseconds(700));
+		obs_output_stop(outOfficial);
+		size_t pluginBefore = 0;
+		{
+			std::lock_guard<std::mutex> lock(recMa.mtx);
+			pluginBefore = recMa.ptsList.size();
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(700));
+		obs_output_stop(outMa);
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		TEST_CHECK(recMa.ptsList.size() >= pluginBefore + 20,
+			   "Plugin texture consumer stopped after official consumer stopped");
 
 		obs_output_release(outMa);
 		obs_output_release(outOfficial);
@@ -409,7 +459,7 @@ int main(int argc, char **argv)
 		obs_data_set_int(s, "icq_quality", 28);
 		obs_data_set_int(s, "bframes", 2);
 		obs_encoder_t *sharedEnc =
-			obs_video_encoder_create("obs_qsv_ma_hevc", "shared_hevc", s, nullptr);
+			obs_video_encoder_create("obs_qsv_ma_hevc_texture", "shared_hevc", s, nullptr);
 		obs_encoder_set_video(sharedEnc, obs_get_video());
 
 		PacketRecorder recA{}, recB{};
@@ -449,8 +499,9 @@ int main(int argc, char **argv)
 		obs_data_set_string(s, "rate_control", "CBR");
 		obs_data_set_int(s, "bitrate", 5000);
 		obs_data_set_int(s, "bframes", 2);
+		obs_data_set_string(s, "adapter_id", "pci:8086:a780:d0001458@0000:00:02.0");
 		obs_encoder_t *enc =
-			obs_video_encoder_create("obs_qsv_ma_hevc", "div2_hevc", s, nullptr);
+			obs_video_encoder_create("obs_qsv_ma_hevc_texture", "div2_hevc", s, nullptr);
 		TEST_CHECK(obs_encoder_set_frame_rate_divisor(enc, 2),
 			   "obs_encoder_set_frame_rate_divisor(2) failed");
 		obs_encoder_set_video(enc, obs_get_video());
@@ -489,7 +540,7 @@ int main(int argc, char **argv)
 		obs_data_set_int(s, "bframes", 2);
 		obs_data_set_string(s, "latency", "low");
 
-		obs_encoder_t *enc = obs_video_encoder_create("obs_qsv_ma_hevc", rc, s, nullptr);
+		obs_encoder_t *enc = obs_video_encoder_create("obs_qsv_ma_hevc_texture", rc, s, nullptr);
 		obs_encoder_set_video(enc, obs_get_video());
 		PacketRecorder rec{};
 		obs_output_t *out = CreateSinkForEncoder(rc, enc, &rec);
@@ -525,7 +576,7 @@ int main(int argc, char **argv)
 		obs_data_t *settings = obs_data_create();
 		obs_data_set_string(settings, "rate_control", test.rc);
 		obs_data_set_int(settings, test.field, test.value);
-		auto *encoder = obs_video_encoder_create("obs_qsv_ma_hevc", "numeric", settings, nullptr);
+		auto *encoder = obs_video_encoder_create("obs_qsv_ma_hevc_texture", "numeric", settings, nullptr);
 		obs_encoder_set_video(encoder, obs_get_video());
 		PacketRecorder recorder{};
 		auto *out = CreateSinkForEncoder("numeric_sink", encoder, &recorder);
@@ -544,26 +595,43 @@ int main(int argc, char **argv)
 		obs_data_release(settings);
 	}
 
-	// ---- Test 6: 8-bit SDR BGRA->NV12 Conversion & 10-bit/HDR Rejection (S1) ----
-	std::cout << "\n=== Test 6: SDR BGRA->NV12 Conversion & P010/HDR Rejection (S1) ===\n";
+	// CPU-only encoder scaling cannot provide a GPU texture mix.
+	{
+		auto *settings = obs_data_create();
+		auto *encoder = obs_video_encoder_create("obs_qsv_ma_hevc_texture", "cpu_scale", settings, nullptr);
+		obs_encoder_set_video(encoder, obs_get_video());
+		obs_encoder_set_scaled_size(encoder, 1280, 720);
+		obs_encoder_set_gpu_scale_type(encoder, OBS_SCALE_DISABLE);
+		PacketRecorder recorder{};
+		auto *output = CreateSinkForEncoder("cpu_scale_sink", encoder, &recorder);
+		TEST_CHECK(!obs_output_start(output), "CPU-only scaling must fail");
+		const char *error = obs_encoder_get_last_error(encoder);
+		TEST_CHECK(error && std::strlen(error), "CPU scaling must explain its failure");
+		obs_output_release(output);
+		obs_encoder_release(encoder);
+		obs_data_release(settings);
+	}
+
+	// ---- Test 6: 8-bit No-active-NV12 Rejection & 10-bit/HDR Rejection (S1) ----
+	std::cout << "\n=== Test 6: No-active-NV12 Rejection & P010/HDR Rejection (S1) ===\n";
 	{
 		TEST_CHECK(ResetObsVideo(1280, 720, 60, 1, VIDEO_FORMAT_BGRA, VIDEO_CS_709),
 			   "ResetObsVideo BGRA failed");
 		obs_data_t *s = obs_data_create();
 		obs_data_set_string(s, "rate_control", "CBR");
 		obs_encoder_t *enc =
-			obs_video_encoder_create("obs_qsv_ma_hevc", "bgra_sdr", s, nullptr);
+			obs_video_encoder_create("obs_qsv_ma_hevc_texture", "bgra_sdr", s, nullptr);
 		obs_encoder_set_video(enc, obs_get_video());
 		PacketRecorder rec{};
 		obs_output_t *out = CreateSinkForEncoder("sink_bgra", enc, &rec);
-		TEST_CHECK(obs_output_start(out), "BGRA SDR start failed");
+		TEST_CHECK(!obs_output_start(out), "Output without an NV12 GPU texture must fail");
 		std::this_thread::sleep_for(std::chrono::milliseconds(800));
 		obs_output_stop(out);
 		std::this_thread::sleep_for(std::chrono::milliseconds(200));
 		std::cout << "  BGRA SDR -> NV12: pkts=" << rec.ptsList.size()
 			  << ", bytes=" << rec.totalBytes << "\n";
-		TEST_CHECK(rec.ptsList.size() >= 20 && rec.totalBytes > 0,
-			   "BGRA SDR conversion via get_video_info failed");
+		TEST_CHECK(rec.ptsList.empty() && obs_encoder_get_last_error(enc),
+			   "Output without NV12 texture must supply an error and no packets");
 		obs_output_release(out);
 		obs_encoder_release(enc);
 		obs_data_release(s);
@@ -577,7 +645,7 @@ int main(int argc, char **argv)
 			   "ResetObsVideo rejection fixture failed");
 		obs_data_t *sHdr = obs_data_create();
 		obs_encoder_t *encHdr =
-			obs_video_encoder_create("obs_qsv_ma_hevc", "hdr_reject", sHdr, nullptr);
+			obs_video_encoder_create("obs_qsv_ma_hevc_texture", "hdr_reject", sHdr, nullptr);
 		obs_encoder_set_video(encHdr, obs_get_video());
 		PacketRecorder hdrRec{};
 		obs_output_t *outHdr = CreateSinkForEncoder("sink_hdr", encHdr, &hdrRec);

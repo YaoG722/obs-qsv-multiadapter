@@ -87,6 +87,12 @@ struct RawNv12Frame {
 	int64_t obsPts = 0;
 };
 
+struct StagedNv12Texture {
+	ID3D11Texture2D *texture = nullptr;
+	ID3D11DeviceContext *context = nullptr;
+	int64_t obsPts = 0;
+};
+
 struct SharedNv12Texture {
 	HANDLE sharedHandle = nullptr;
 	uint64_t lockKey = 0;
@@ -251,6 +257,8 @@ public:
 	// - Only sets `*receivedPacket = false` when no queued packet is available.
 	bool EncodeFrame(const RawNv12Frame &frame, EncodedPacket **outPacket, bool *receivedPacket,
 			 std::string *errOut);
+	bool EncodeStagedFrame(const StagedNv12Texture &frame, EncodedPacket **outPacket,
+				bool *receivedPacket, std::string *errOut);
 	bool EncodeTexture(const SharedNv12Texture &texture, EncodedPacket **outPacket,
 			   bool *receivedPacket, std::string *errOut);
 
@@ -271,6 +279,10 @@ public:
 	const CloseDiagnostics &LastCloseDiagnostics() const noexcept { return m_lastCloseDiag; }
 	bool HasFatalError() const noexcept { return m_fatalError; }
 	const std::string &LastError() const noexcept { return m_lastError; }
+	uint64_t AcceptedFrameCount() const noexcept { return m_acceptedFrames; }
+	bool IsReady() const noexcept { return m_encodeInitialized && m_session && !m_fatalError; }
+	bool PrepareStagedUpload(std::string *errOut);
+
 	size_t MaxPendingPackets() const noexcept { return m_maxPendingPackets; }
 	size_t PendingPacketCount() const noexcept { return m_pendingPackets.size(); }
 
@@ -311,8 +323,13 @@ private:
 	bool PopPendingToOutput(EncodedPacket **outPacket, bool *receivedPacket) noexcept;
 	bool CopySharedTexture(const SharedNv12Texture &texture, mfxFrameSurface1 *surf,
 			       NoProgressBudget &budget, std::string *errOut);
+	bool CopyRawFrame(const RawNv12Frame &frame, mfxFrameSurface1 *surface,
+			  std::string *errOut);
+	bool CopyStagedTexture(const StagedNv12Texture &texture, mfxFrameSurface1 *surface,
+			      std::string *errOut);
 	bool EncodeFrameInternal(int64_t obsPts, const RawNv12Frame *rawFrame,
-			 const SharedNv12Texture *texture, EncodedPacket **outPacket,
+			 const SharedNv12Texture *texture, const StagedNv12Texture *staged,
+			 EncodedPacket **outPacket,
 			 bool *receivedPacket, std::string *errOut);
 	void SetFatal(const std::string &reason, std::string *errOut) noexcept;
 	void SetFatalNoAlloc(const char *reason, std::string *errOut) noexcept;
@@ -340,6 +357,7 @@ private:
 	std::vector<TaskSlot> m_slots;
 	std::deque<size_t> m_inFlightOrder;
 	std::deque<EncodedPacket> m_pendingPackets;
+	uint64_t m_acceptedFrames = 0;
 	size_t m_pendingBytes = 0;
 	size_t m_maxPendingPackets = 12;
 	EncodedPacket m_outputPacket{};

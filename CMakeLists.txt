@@ -47,6 +47,8 @@ add_library(qsv_ma_core STATIC
   src/vpl-runtime.cpp
   src/vpl-encoder.hpp
   src/vpl-encoder.cpp
+  src/staging-reader.hpp
+  src/staging-reader.cpp
 )
 target_include_directories(qsv_ma_core PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -120,6 +122,9 @@ endif()
 if(BUILD_TESTS)
   enable_testing()
   find_package(Python3 COMPONENTS Interpreter QUIET)
+  add_executable(qsv_ma_staging_tests tests/staging_delivery_tests.cpp)
+  target_compile_options(qsv_ma_staging_tests PRIVATE /W4 /EHsc /utf-8)
+  target_link_libraries(qsv_ma_staging_tests PRIVATE qsv_ma_core)
   add_executable(qsv_ma_handle_probe EXCLUDE_FROM_ALL experiments/vpl-probe/get_handle_probe.cpp)
   target_link_libraries(qsv_ma_handle_probe PRIVATE qsv_ma_core)
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit_tests.cpp")

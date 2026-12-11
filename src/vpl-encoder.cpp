@@ -1154,6 +1154,7 @@ bool VplEncoder::AllocateTaskPool(size_t initialSlotBytes, uint32_t poolSize, st
 	m_slots.clear();
 	m_inFlightOrder.clear();
 	m_pendingPackets.clear();
+	m_acceptedFrames = 0;
 	m_pendingBytes = 0;
 	// Explicit pipeline-derived pending packet FIFO bound (B3).
 	m_maxPendingPackets = static_cast<size_t>(poolSize) * 2u + 4u;
@@ -1428,7 +1429,65 @@ bool VplEncoder::PopPendingToOutput(EncodedPacket **outPacket, bool *receivedPac
 bool VplEncoder::EncodeFrame(const RawNv12Frame &frame, EncodedPacket **outPacket,
 			     bool *receivedPacket, std::string *errOut)
 {
-	return EncodeFrameInternal(frame.obsPts, &frame, nullptr, outPacket, receivedPacket,
+	return EncodeFrameInternal(frame.obsPts, &frame, nullptr, nullptr, outPacket, receivedPacket,
+			   errOut);
+}
+
+bool VplEncoder::PrepareStagedUpload(std::string *errOut)
+{
+	if (!IsReady()) {
+		SetFatal("Cannot prepare staged upload before encoder initialization", errOut);
+		return false;
+	}
+	// First touch an ordinary temporary resource before OBS starts consuming frames.
+	// No VPL surface, synthetic encoder submission or persistent resource is involved.
+	const ULONGLONG started = GetTickCount64();
+	D3D11_TEXTURE2D_DESC desc{};
+	desc.Width = m_config.width;
+	desc.Height = m_config.height;
+	desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+	desc.Format = DXGI_FORMAT_NV12;
+	desc.Usage = D3D11_USAGE_DEFAULT;
+	ComPtr<ID3D11Texture2D> texture;
+	HRESULT result = m_d3dDevice->CreateTexture2D(&desc, nullptr, &texture);
+	if (FAILED(result)) {
+		SetFatal("Cannot create staged-upload preparation texture (HRESULT=" +
+			std::to_string(static_cast<uint32_t>(result)) + ")", errOut);
+		return false;
+	}
+	ComPtr<ID3D11Query> event;
+	D3D11_QUERY_DESC query{D3D11_QUERY_EVENT, 0};
+	result = m_d3dDevice->CreateQuery(&query, &event);
+	if (FAILED(result)) {
+		SetFatal("Cannot create staged-upload preparation event (HRESULT=" +
+			std::to_string(static_cast<uint32_t>(result)) + ")", errOut);
+		return false;
+	}
+	std::vector<uint8_t> gray(size_t(desc.Width) * desc.Height * 3 / 2, 128);
+	m_d3dContext->UpdateSubresource(texture.Get(), 0, nullptr, gray.data(), desc.Width, 0);
+	m_d3dContext->End(event.Get());
+	m_d3dContext->Flush();
+	const ULONGLONG waitStarted = GetTickCount64();
+	while ((result = m_d3dContext->GetData(event.Get(), nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH)) == S_FALSE) {
+		if (GetTickCount64() - waitStarted >= 2000) {
+			SetFatal("Staged-upload preparation event timed out", errOut);
+			return false;
+		}
+		Sleep(1);
+	}
+	if (result != S_OK) {
+		SetFatal("Staged-upload preparation event failed (HRESULT=" +
+			std::to_string(static_cast<uint32_t>(result)) + ")", errOut);
+		return false;
+	}
+	Log(LogLevel::Info, "Staged upload prepared (ms=" + std::to_string(GetTickCount64() - started) + ")");
+	return true;
+}
+
+bool VplEncoder::EncodeStagedFrame(const StagedNv12Texture &frame, EncodedPacket **outPacket,
+				   bool *receivedPacket, std::string *errOut)
+{
+	return EncodeFrameInternal(frame.obsPts, nullptr, nullptr, &frame, outPacket, receivedPacket,
 			   errOut);
 }
 
@@ -1439,7 +1498,7 @@ bool VplEncoder::EncodeTexture(const SharedNv12Texture &texture, EncodedPacket *
 		SetFatal("OBS supplied an invalid shared texture handle", errOut);
 		return false;
 	}
-	return EncodeFrameInternal(texture.obsPts, nullptr, &texture, outPacket, receivedPacket,
+	return EncodeFrameInternal(texture.obsPts, nullptr, &texture, nullptr, outPacket, receivedPacket,
 			   errOut);
 }
 
@@ -1555,8 +1614,126 @@ bool VplEncoder::CopySharedTexture(const SharedNv12Texture &texture, mfxFrameSur
 	return true;
 }
 
+bool VplEncoder::CopyRawFrame(const RawNv12Frame &frame, mfxFrameSurface1 *surface,
+			      std::string *errOut)
+{
+	const auto *api = surface->FrameInterface;
+	if (!api->Map || !api->Unmap || surface->Data.Locked ||
+	    surface->Info.FourCC != MFX_FOURCC_NV12 ||
+	    surface->Info.CropX || surface->Info.CropY) {
+		SetFatal("VPL surface cannot accept mapped NV12 input", errOut);
+		return false;
+	}
+	const mfxStatus mapStatus = api->Map(surface, MFX_MAP_WRITE);
+	if (mapStatus != MFX_ERR_NONE) {
+		SetFatal("FrameInterface->Map(MFX_MAP_WRITE) failed: " +
+			 std::string(MfxStatusToString(mapStatus)), errOut);
+		return false;
+	}
+	const uint32_t pitch = (uint32_t(surface->Data.PitchHigh) << 16) |
+			       surface->Data.PitchLow;
+	const uint32_t alignedW = Align16(m_config.width);
+	const uint32_t alignedH = Align16(m_config.height);
+	const bool valid = surface->Data.Y && surface->Data.UV && pitch >= alignedW &&
+		surface->Info.Width >= alignedW && surface->Info.Height >= alignedH &&
+		frame.yPlane && frame.uvPlane && frame.yLinesize >= m_config.width &&
+		frame.uvLinesize >= m_config.width;
+	// All operations between successful Map and Unmap are non-throwing.
+	if (valid)
+		CopyNv12WithAlignedEdgePadding(frame, surface->Data.Y, surface->Data.UV,
+			pitch, m_config.width, m_config.height, alignedW, alignedH);
+	const mfxStatus unmapStatus = api->Unmap(surface);
+	if (!valid) {
+		SetFatal("Mapped VPL surface or source planes do not satisfy aligned NV12 layout", errOut);
+		return false;
+	}
+	if (unmapStatus != MFX_ERR_NONE) {
+		SetFatal("FrameInterface->Unmap failed: " +
+			 std::string(MfxStatusToString(unmapStatus)), errOut);
+		return false;
+	}
+	return true;
+}
+
+bool VplEncoder::CopyStagedTexture(const StagedNv12Texture &input,
+				   mfxFrameSurface1 *surface, std::string *errOut)
+{
+	if (!input.texture || !input.context || !m_d3dContext) {
+		SetFatal("Missing staging texture or device context", errOut);
+		return false;
+	}
+	D3D11_TEXTURE2D_DESC sourceDesc{};
+	input.texture->GetDesc(&sourceDesc);
+	ComPtr<ID3D11Device> sourceOwner, contextOwner;
+	input.texture->GetDevice(&sourceOwner);
+	input.context->GetDevice(&contextOwner);
+	if (sourceOwner.Get() != contextOwner.Get() ||
+	    input.context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE ||
+	    sourceDesc.Format != DXGI_FORMAT_NV12 || sourceDesc.Width != m_config.width ||
+	    sourceDesc.Height != m_config.height || sourceDesc.MipLevels != 1 ||
+	    sourceDesc.ArraySize != 1 || sourceDesc.SampleDesc.Count != 1 ||
+	    sourceDesc.Usage != D3D11_USAGE_STAGING ||
+	    !(sourceDesc.CPUAccessFlags & D3D11_CPU_ACCESS_READ) ||
+	    surface->Data.Locked || surface->Info.CropX || surface->Info.CropY ||
+	    surface->Info.FourCC != MFX_FOURCC_NV12) {
+		SetFatal("Invalid source staging ownership or NV12 surface layout", errOut);
+		return false;
+	}
+
+	mfxHDL native{};
+	mfxResourceType resourceType{};
+	ID3D11Texture2D *target = nullptr; // Borrowed from VPL, never Release.
+	if (surface->FrameInterface->GetNativeHandle &&
+	    surface->FrameInterface->GetNativeHandle(surface, &native, &resourceType) == MFX_ERR_NONE &&
+	    native && resourceType == MFX_RESOURCE_DX11_TEXTURE)
+		target = static_cast<ID3D11Texture2D *>(native);
+	bool directUpload = false;
+	if (target) {
+		D3D11_TEXTURE2D_DESC desc{};
+		target->GetDesc(&desc);
+		ComPtr<ID3D11Device> owner;
+		target->GetDevice(&owner);
+		if (owner.Get() != m_d3dDevice.Get()) {
+			SetFatal("VPL native upload texture belongs to a different device", errOut);
+			return false;
+		}
+		directUpload = desc.Format == DXGI_FORMAT_NV12 &&
+			desc.Width == sourceDesc.Width && desc.Height == sourceDesc.Height &&
+			desc.MipLevels == 1 && desc.ArraySize == 1 && desc.SampleDesc.Count == 1 &&
+			desc.Usage == D3D11_USAGE_DEFAULT &&
+			surface->Info.Width == desc.Width && surface->Info.Height == desc.Height &&
+			desc.Width >= Align16(m_config.width) && desc.Height >= Align16(m_config.height);
+	}
+
+	D3D11_MAPPED_SUBRESOURCE mapped{};
+	const HRESULT status = input.context->Map(input.texture, 0, D3D11_MAP_READ, 0, &mapped);
+	if (FAILED(status)) {
+		SetFatal("Map of source staging texture failed (HRESULT=" +
+			 std::to_string(static_cast<uint32_t>(status)) + ")", errOut);
+		return false;
+	}
+	struct SourceUnmap {
+		const StagedNv12Texture &input;
+		~SourceUnmap() { input.context->Unmap(input.texture, 0); }
+	} unmap{input};
+	const size_t rows = size_t(sourceDesc.Height) + sourceDesc.Height / 2;
+	if (!mapped.pData || mapped.RowPitch < sourceDesc.Width ||
+	    mapped.RowPitch > std::numeric_limits<size_t>::max() / rows) {
+		SetFatal("Mapped source staging pitch or extent is invalid", errOut);
+		return false;
+	}
+	const auto *y = static_cast<const uint8_t *>(mapped.pData);
+	if (directUpload) {
+		m_d3dContext->UpdateSubresource(target, 0, nullptr, y, mapped.RowPitch, 0);
+		return true;
+	}
+	const RawNv12Frame frame{y, mapped.RowPitch,
+		y + size_t(mapped.RowPitch) * sourceDesc.Height, mapped.RowPitch, input.obsPts};
+	return CopyRawFrame(frame, surface, errOut);
+}
+
 bool VplEncoder::EncodeFrameInternal(int64_t obsPts, const RawNv12Frame *rawFrame,
-				     const SharedNv12Texture *texture,
+				     const SharedNv12Texture *texture, const StagedNv12Texture *staged,
 				     EncodedPacket **outPacket, bool *receivedPacket,
 				     std::string *errOut)
 {
@@ -1628,35 +1805,15 @@ bool VplEncoder::EncodeFrameInternal(int64_t obsPts, const RawNv12Frame *rawFram
 	}
 
 	if (rawFrame) {
-		mfxStatus mapSt = surf->FrameInterface->Map(surf, MFX_MAP_WRITE);
-		if (mapSt != MFX_ERR_NONE) {
-			SetFatal("FrameInterface->Map(MFX_MAP_WRITE) failed: " +
-					 std::string(MfxStatusToString(mapSt)) + " (" +
-					 std::to_string(static_cast<int>(mapSt)) + ")",
-				 errOut);
+		if (!CopyRawFrame(*rawFrame, surf, errOut))
 			return false;
-		}
-		surfGuard.mapped = true;
-
-		const uint32_t pitch = (static_cast<uint32_t>(surf->Data.PitchHigh) << 16) | surf->Data.PitchLow;
-		const uint32_t alignedW = Align16(m_config.width);
-		const uint32_t alignedH = Align16(m_config.height);
-		if (!surf->Data.Y || !surf->Data.UV || pitch < alignedW ||
-		    surf->Info.Width < alignedW || surf->Info.Height < alignedH) {
-			SetFatal("Mapped VPL surface is too small for aligned NV12 or lacks planes", errOut);
+	} else if (staged) {
+		const ULONGLONG fillStart = m_acceptedFrames == 0 ? GetTickCount64() : 0;
+		if (!CopyStagedTexture(*staged, surf, errOut))
 			return false;
-		}
-		CopyNv12WithAlignedEdgePadding(*rawFrame, surf->Data.Y, surf->Data.UV, pitch,
-					       m_config.width, m_config.height, alignedW, alignedH);
-
-		mfxStatus unmapSt = surfGuard.UnmapNow();
-		if (unmapSt != MFX_ERR_NONE) {
-			SetFatal("FrameInterface->Unmap failed: " +
-					 std::string(MfxStatusToString(unmapSt)) + " (" +
-					 std::to_string(static_cast<int>(unmapSt)) + ")",
-				 errOut);
-			return false;
-		}
+		if (m_acceptedFrames == 0)
+			Log(LogLevel::Info, "First staged fill completed (ms=" +
+				std::to_string(GetTickCount64() - fillStart) + ")");
 	} else if (!CopySharedTexture(*texture, surf, budget, errOut)) {
 		return false;
 	}
@@ -1695,6 +1852,7 @@ bool VplEncoder::EncodeFrameInternal(int64_t obsPts, const RawNv12Frame *rawFram
 		mfxStatus st = m_ops.encodeAsync(m_session, nullptr, surf, &slot.bs, &syncp);
 
 		if (st == MFX_ERR_NONE) {
+			++m_acceptedFrames;
 			if (syncp == nullptr) {
 				// B3: MFX_ERR_NONE from EncodeFrameAsync MUST provide a valid syncp.
 				SetFatal("MFXVideoENCODE_EncodeFrameAsync returned MFX_ERR_NONE "
@@ -1717,6 +1875,7 @@ bool VplEncoder::EncodeFrameInternal(int64_t obsPts, const RawNv12Frame *rawFram
 		}
 
 		if (st == MFX_ERR_MORE_DATA) {
+			++m_acceptedFrames;
 			if (syncp != nullptr) {
 				SetFatal("MFXVideoENCODE_EncodeFrameAsync returned MFX_ERR_MORE_DATA "
 					 "with unexpected non-null syncp",

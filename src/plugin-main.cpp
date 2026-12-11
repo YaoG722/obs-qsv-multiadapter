@@ -54,7 +54,7 @@ bool obs_module_load(void)
 
 		qsv_ma::RegisterHevcEncoder();
 		blog(LOG_INFO,
-		     "[obs-qsv-ma] Registered HEVC encoders 'obs_qsv_ma_hevc' (raw) and 'obs_qsv_ma_hevc_texture' (same-adapter texture)");
+		     "[obs-qsv-ma] Registered HEVC encoder 'obs_qsv_ma_hevc_texture' (explicit GPU selection, same/cross-adapter texture delivery)");
 		return true;
 	} catch (const std::exception &e) {
 		blog(LOG_ERROR, "[obs-qsv-ma] Exception in obs_module_load: %s", e.what());

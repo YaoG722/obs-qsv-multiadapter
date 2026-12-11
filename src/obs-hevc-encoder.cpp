@@ -6,10 +6,10 @@
 #include <util/windows/device-enum.h>
 
 #include "vpl-encoder.hpp"
+#include "staging-reader.hpp"
 #include "vpl-runtime.hpp"
 
 #include <cstring>
-#include <algorithm>
 #include <exception>
 #include <memory>
 #include <optional>
@@ -193,8 +193,10 @@ uint16_t ParseTargetUsage(const char *tu) noexcept
 struct ObsHevcContext {
 	obs_encoder_t *obsEncoder = nullptr;
 	os_performance_token_t *perfToken = nullptr;
+	uint64_t deliveredPackets = 0;
+	uint64_t createStartedNs = 0;
 	std::unique_ptr<VplEncoder> backend;
-	bool textureInput = false;
+	std::unique_ptr<StagingReader> staging;
 };
 
 const char *HevcGetName(void * /*type_data*/)
@@ -206,16 +208,7 @@ const char *HevcGetName(void * /*type_data*/)
 	}
 }
 
-const char *HevcTextureGetName(void * /*type_data*/)
-{
-	try {
-		return obs_module_text("Encoder.HEVC.Texture.Name");
-	} catch (...) {
-		return "QuickSync HEVC Texture (Multi-Adapter)";
-	}
-}
-
-void HevcGetDefaultsImpl(obs_data_t *settings, bool textureInput)
+void HevcGetDefaults(obs_data_t *settings)
 {
 	try {
 		obs_data_set_default_string(settings, "target_usage", "TU4");
@@ -232,23 +225,8 @@ void HevcGetDefaultsImpl(obs_data_t *settings, bool textureInput)
 		obs_data_set_default_string(settings, "low_power", "auto");
 
 		const auto allAdapters = VplRuntime::Instance().GetAdapters();
-		std::string reason;
-		std::optional<AdapterInfo> preselected;
-		if (textureInput) {
-			const auto renderLuid = GetObsRenderAdapterLuid();
-			if (renderLuid) {
-				const auto it = std::find_if(allAdapters.begin(), allAdapters.end(),
-						     [&](const AdapterInfo &adapter) {
-							     return adapter.luid == *renderLuid &&
-								    adapter.supportsHevc;
-						     });
-				if (it != allAdapters.end())
-					preselected = *it;
-			}
-		} else {
-			preselected = SelectInitialDefaultAdapter(
-				allAdapters, CodecKind::HEVC, GetObsRenderAdapterLuid(), &reason);
-		}
+		const auto preselected = SelectInitialDefaultAdapter(
+			allAdapters, CodecKind::HEVC, GetObsRenderAdapterLuid());
 		if (preselected) {
 			obs_data_set_default_string(settings, kAdapterKey,
 						    preselected->persistentKey.c_str());
@@ -258,16 +236,6 @@ void HevcGetDefaultsImpl(obs_data_t *settings, bool textureInput)
 	} catch (...) {
 		LogCallbackException("HevcGetDefaults", nullptr);
 	}
-}
-
-void HevcGetDefaults(obs_data_t *settings)
-{
-	HevcGetDefaultsImpl(settings, false);
-}
-
-void HevcTextureGetDefaults(obs_data_t *settings)
-{
-	HevcGetDefaultsImpl(settings, true);
 }
 
 bool RateControlModified(obs_properties_t *props, obs_property_t * /*prop*/, obs_data_t *settings)
@@ -312,7 +280,7 @@ bool AdapterModified(obs_properties_t * /*props*/, obs_property_t *prop, obs_dat
 				const auto allAdapters = VplRuntime::Instance().GetAdapters();
 				const auto preselected = SelectInitialDefaultAdapter(
 					allAdapters, CodecKind::HEVC, GetObsRenderAdapterLuid());
-				if (preselected.has_value())
+				if (preselected)
 					concreteKey = preselected->persistentKey;
 			}
 			if (!concreteKey.empty()) {
@@ -455,8 +423,9 @@ void HevcGetVideoInfo(void *data, struct video_scale_info *info)
 	}
 }
 
-void *HevcCreateImpl(obs_data_t *settings, obs_encoder_t *encoder, bool textureInput)
+void *HevcCreate(obs_data_t *settings, obs_encoder_t *encoder)
 {
+	const uint64_t createStartedNs = os_gettime_ns();
 	try {
 		video_t *video = obs_encoder_video(encoder);
 		const struct video_output_info *voi = video ? video_output_get_info(video) : nullptr;
@@ -471,17 +440,16 @@ void *HevcCreateImpl(obs_data_t *settings, obs_encoder_t *encoder, bool textureI
 		    IsUnsupportedHdrColorspace(voi->colorspace)) {
 			const char *msg = obs_module_text("Error.UnsupportedFormat");
 			blog(LOG_ERROR,
-			     "%s Unsupported P1 video format (%d) or colorspace (%d): %s",
+			     "%s Unsupported video format (%d) or colorspace (%d): %s",
 			     kLogPrefix, static_cast<int>(voi->format),
 			     static_cast<int>(voi->colorspace), msg);
 			obs_encoder_set_last_error(encoder, msg);
 			return nullptr;
 		}
 
-		if (textureInput && (!obs_encoder_video_tex_active(encoder, VIDEO_FORMAT_NV12) ||
-				     (obs_encoder_scaling_enabled(encoder) &&
-				      !obs_encoder_gpu_scaling_enabled(encoder)))) {
-			obs_encoder_set_last_error(encoder, "Texture input requires an active NV12 GPU texture and GPU-based rescaling");
+		if (!obs_encoder_video_tex_active(encoder, VIDEO_FORMAT_NV12) ||
+		    (obs_encoder_scaling_enabled(encoder) && !obs_encoder_gpu_scaling_enabled(encoder))) {
+			obs_encoder_set_last_error(encoder, obs_module_text("Error.TextureUnavailable"));
 			return nullptr;
 		}
 		std::string rtErr;
@@ -497,8 +465,8 @@ void *HevcCreateImpl(obs_data_t *settings, obs_encoder_t *encoder, bool textureI
 		}
 
 		AdapterInfo selectedAdapter{};
-		const auto renderLuid = textureInput ? GetObsRenderAdapterLuid() : std::nullopt;
-		if (textureInput && !renderLuid) {
+		const auto renderLuid = GetObsRenderAdapterLuid();
+		if (!renderLuid) {
 			const char *msg = "OBS render adapter LUID is unavailable for texture input";
 			obs_encoder_set_last_error(encoder, msg);
 			return nullptr;
@@ -518,39 +486,15 @@ void *HevcCreateImpl(obs_data_t *settings, obs_encoder_t *encoder, bool textureI
 				blog(LOG_WARNING, "%s %s", kLogPrefix, resolved.warning.c_str());
 			}
 			selectedAdapter = resolved.selected;
-			if (textureInput && selectedAdapter.luid != *renderLuid) {
-				const std::string msg =
-					"Texture input requires the selected encoder adapter to match the OBS render adapter LUID";
-				obs_encoder_set_last_error(encoder, msg.c_str());
-				return nullptr;
-			}
-		} else if (textureInput) {
-			const auto renderAdapter = std::find_if(
-				allAdapters.begin(), allAdapters.end(), [&](const AdapterInfo &adapter) {
-					return adapter.luid == *renderLuid && adapter.supportsHevc;
-				});
-			if (renderAdapter == allAdapters.end()) {
-				const char *msg = obs_module_text("Error.NoAdapterAvailable");
-				obs_encoder_set_last_error(encoder, msg);
+		} else {
+			const auto renderAdapter = SelectInitialDefaultAdapter(
+				allAdapters, CodecKind::HEVC, renderLuid);
+			if (!renderAdapter) {
+				obs_encoder_set_last_error(encoder, obs_module_text("Error.NoAdapterAvailable"));
 				return nullptr;
 			}
 			selectedAdapter = *renderAdapter;
 			obs_data_set_string(settings, kAdapterKey, selectedAdapter.persistentKey.c_str());
-		} else {
-			std::string reason;
-			const auto preselected = SelectInitialDefaultAdapter(
-				allAdapters, CodecKind::HEVC, GetObsRenderAdapterLuid(), &reason);
-			if (!preselected.has_value()) {
-				const char *msg = obs_module_text("Error.NoAdapterAvailable");
-				blog(LOG_ERROR, "%s %s (%s)", kLogPrefix, msg, reason.c_str());
-				obs_encoder_set_last_error(encoder, msg);
-				return nullptr;
-			}
-			selectedAdapter = *preselected;
-			obs_data_set_string(settings, kAdapterKey,
-					    selectedAdapter.persistentKey.c_str());
-			blog(LOG_INFO, "%s %s (key=%s)", kLogPrefix, reason.c_str(),
-			     selectedAdapter.persistentKey.c_str());
 		}
 
 
@@ -583,7 +527,7 @@ void *HevcCreateImpl(obs_data_t *settings, obs_encoder_t *encoder, bool textureI
 
 		const std::string encName = obs_encoder_get_name(encoder)
 						    ? obs_encoder_get_name(encoder)
-						    : "obs_qsv_ma_hevc";
+						    : "obs_qsv_ma_hevc_texture";
 		auto logger = [encName](LogLevel level, const std::string &msg) {
 			int obsLevel = LOG_INFO;
 			switch (level) {
@@ -604,8 +548,8 @@ void *HevcCreateImpl(obs_data_t *settings, obs_encoder_t *encoder, bool textureI
 		};
 
 		auto ctx = std::make_unique<ObsHevcContext>();
+		ctx->createStartedNs = createStartedNs;
 		ctx->obsEncoder = encoder;
-		ctx->textureInput = textureInput;
 		ctx->backend = std::make_unique<VplEncoder>(logger);
 
 		std::string initErr;
@@ -618,11 +562,22 @@ void *HevcCreateImpl(obs_data_t *settings, obs_encoder_t *encoder, bool textureI
 			return nullptr;
 		}
 
+		if (selectedAdapter.luid != *renderLuid) {
+			ctx->staging = std::make_unique<StagingReader>(*renderLuid, cfg.width, cfg.height, logger);
+			if (!ctx->backend->PrepareStagedUpload(&initErr)) {
+				obs_encoder_set_last_error(encoder, initErr.c_str());
+				return nullptr;
+			}
+		}
+
 		ctx->perfToken = os_request_high_performance("obs-qsv-multiadapter HEVC encoding");
-		blog(LOG_INFO, "%s ['%s'] Ready on '%s' (input=%s, repeat_headers=%s, divisor=%u)",
+		blog(LOG_INFO, "%s ['%s'] Ready on '%s' (input=%s, render_luid=%llu, repeat_headers=%s, divisor=%u)",
 		     kLogPrefix, encName.c_str(), selectedAdapter.displayLabel.c_str(),
-		     textureInput ? "NV12 texture" : "NV12 raw", cfg.repeatHeaders ? "true" : "false",
+		     ctx->staging ? "cross-adapter staging" : "same-adapter texture",
+		     static_cast<unsigned long long>(*renderLuid), cfg.repeatHeaders ? "true" : "false",
 		     obs_encoder_get_frame_rate_divisor(encoder));
+		blog(LOG_INFO, "%s Create completed (ms=%.3f)", kLogPrefix,
+		     double(os_gettime_ns() - createStartedNs) / 1000000.0);
 		return ctx.release();
 	} catch (const std::exception &e) {
 		LogCallbackException("HevcCreate", &e);
@@ -638,16 +593,6 @@ void *HevcCreateImpl(obs_data_t *settings, obs_encoder_t *encoder, bool textureI
 	}
 }
 
-void *HevcCreate(obs_data_t *settings, obs_encoder_t *encoder)
-{
-	return HevcCreateImpl(settings, encoder, false);
-}
-
-void *HevcCreateTexture(obs_data_t *settings, obs_encoder_t *encoder)
-{
-	return HevcCreateImpl(settings, encoder, true);
-}
-
 void HevcDestroy(void *data)
 {
 	try {
@@ -660,6 +605,14 @@ void HevcDestroy(void *data)
 			ctx->perfToken = nullptr;
 		}
 		// VplEncoder's noexcept destructor owns backend teardown through Close().
+		if (ctx->backend) {
+			const uint64_t accepted = ctx->backend->AcceptedFrameCount();
+			blog(LOG_INFO, "%s Delivery stopped (accepted=%llu delivered=%llu backend_tail=%llu)",
+			     kLogPrefix, static_cast<unsigned long long>(accepted),
+			     static_cast<unsigned long long>(ctx->deliveredPackets),
+			     static_cast<unsigned long long>(accepted - ctx->deliveredPackets));
+		}
+		ctx->staging.reset();
 		ctx->backend.reset();
 		delete ctx;
 	} catch (const std::exception &e) {
@@ -695,55 +648,6 @@ bool DeliverPacket(EncodedPacket *outPkt, bool gotPkt, encoder_packet *packet, b
 	return true;
 }
 
-bool HevcEncode(void *data, struct encoder_frame *frame, struct encoder_packet *packet,
-		bool *received_packet)
-{
-	auto *ctx = static_cast<ObsHevcContext *>(data);
-	if (!ctx || !ctx->backend || !frame || !packet || !received_packet)
-		return false;
-
-	try {
-		RawNv12Frame raw{};
-		raw.yPlane = frame->data[0];
-		raw.yLinesize = frame->linesize[0];
-		raw.uvPlane = frame->data[1];
-		raw.uvLinesize = frame->linesize[1];
-		raw.obsPts = frame->pts;
-
-		EncodedPacket *outPkt = nullptr;
-		bool gotPkt = false;
-		std::string encErr;
-		if (!ctx->backend->EncodeFrame(raw, &outPkt, &gotPkt, &encErr)) {
-			const std::string uiErr =
-				FormatLocalizedMessage("Error.EncodeFailed", encErr);
-			obs_encoder_set_last_error(ctx->obsEncoder, uiErr.c_str());
-			*received_packet = false;
-			return false;
-		}
-
-		return DeliverPacket(outPkt, gotPkt, packet, received_packet);
-	} catch (const std::exception &e) {
-		LogCallbackException("HevcEncode", &e);
-		*received_packet = false;
-		if (ctx && ctx->backend)
-			ctx->backend->MarkFatalFromCallback(
-				"Exception caught in HevcEncode callback");
-		if (ctx && ctx->obsEncoder)
-			obs_encoder_set_last_error(ctx->obsEncoder, e.what());
-		return false;
-	} catch (...) {
-		LogCallbackException("HevcEncode", nullptr);
-		*received_packet = false;
-		if (ctx && ctx->backend)
-			ctx->backend->MarkFatalFromCallback(
-				"Unknown exception caught in HevcEncode callback");
-		if (ctx && ctx->obsEncoder)
-			obs_encoder_set_last_error(
-				ctx->obsEncoder, "Unexpected internal error during HEVC encoding");
-		return false;
-	}
-}
-
 bool HevcEncodeTexture(void *data, struct encoder_texture *texture, int64_t pts,
 		       uint64_t lock_key, uint64_t *next_key,
 		       struct encoder_packet *packet, bool *received_packet)
@@ -756,8 +660,10 @@ bool HevcEncodeTexture(void *data, struct encoder_texture *texture, int64_t pts,
 	if (!received_packet)
 		return false;
 	*received_packet = false;
-	if (!ctx || !ctx->textureInput || !ctx->backend || !texture || !packet ||
+	if (!ctx || !ctx->backend || !texture || !packet ||
 	    texture->handle == GS_INVALID_HANDLE) {
+		if (ctx && ctx->backend)
+			ctx->backend->MarkFatalFromCallback("Invalid OBS texture input");
 		if (ctx && ctx->obsEncoder)
 			obs_encoder_set_last_error(ctx->obsEncoder,
 					   "OBS supplied an invalid NV12 texture handle");
@@ -775,14 +681,26 @@ bool HevcEncodeTexture(void *data, struct encoder_texture *texture, int64_t pts,
 		EncodedPacket *outPkt = nullptr;
 		bool gotPkt = false;
 		std::string encErr;
-		if (!ctx->backend->EncodeTexture(input, &outPkt, &gotPkt, &encErr)) {
+		const bool success = ctx->staging
+			? ctx->staging->Encode(*ctx->backend, input, &outPkt, &gotPkt, &encErr)
+			: ctx->backend->EncodeTexture(input, &outPkt, &gotPkt, &encErr);
+		if (!success) {
+			ctx->backend->MarkFatalFromCallback(encErr.c_str());
 			const std::string uiErr = FormatLocalizedMessage("Error.EncodeFailed", encErr);
 			obs_encoder_set_last_error(ctx->obsEncoder, uiErr.c_str());
 			*received_packet = false;
 			return false;
 		}
 
-		return DeliverPacket(outPkt, gotPkt, packet, received_packet);
+		const bool delivered = DeliverPacket(outPkt, gotPkt, packet, received_packet);
+		if (delivered && *received_packet) {
+			if (ctx->deliveredPackets == 0)
+				blog(LOG_INFO, "%s First packet (create_to_packet_ms=%.3f pts=%lld keyframe=%s)",
+				     kLogPrefix, double(os_gettime_ns() - ctx->createStartedNs) / 1000000.0,
+				     static_cast<long long>(packet->pts), packet->keyframe ? "true" : "false");
+			++ctx->deliveredPackets;
+		}
+		return delivered;
 	} catch (const std::exception &e) {
 		LogCallbackException("HevcEncodeTexture", &e);
 		*received_packet = false;
@@ -827,30 +745,14 @@ bool HevcGetExtraData(void *data, uint8_t **extra_data, size_t *size)
 void RegisterHevcEncoder()
 {
 	struct obs_encoder_info info{};
-	info.id = "obs_qsv_ma_hevc";
+	info.id = "obs_qsv_ma_hevc_texture";
 	info.type = OBS_ENCODER_VIDEO;
 	info.codec = "hevc";
 	info.get_name = HevcGetName;
 	info.create = HevcCreate;
 	info.destroy = HevcDestroy;
-	info.encode = HevcEncode;
-	info.get_defaults = HevcGetDefaults;
-	info.get_properties = HevcGetProperties;
-	info.get_extra_data = HevcGetExtraData;
-	info.get_video_info = HevcGetVideoInfo;
-	info.caps = 0;
-
-	obs_register_encoder(&info);
-
-	info = {};
-	info.id = "obs_qsv_ma_hevc_texture";
-	info.type = OBS_ENCODER_VIDEO;
-	info.codec = "hevc";
-	info.get_name = HevcTextureGetName;
-	info.create = HevcCreateTexture;
-	info.destroy = HevcDestroy;
 	info.encode_texture2 = HevcEncodeTexture;
-	info.get_defaults = HevcTextureGetDefaults;
+	info.get_defaults = HevcGetDefaults;
 	info.get_properties = HevcGetProperties;
 	info.get_extra_data = HevcGetExtraData;
 	info.get_video_info = HevcGetVideoInfo;
