@@ -1,6 +1,6 @@
 # 08 · 同卡纹理输入与多适配器编码架构复评
 
-> 研究基准：仓库 `e65358b3c091390997a6bcfda492c7d84ed278c0`。项目主线决策见 [AGENTS.md](../../AGENTS.md)、[P1.1 当前设计](../../openspec/changes/p1-1-architecture-assessment/design.md) 和 [长期研究 Issue #3](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3)。第 1–9 节保留评估与探针阶段的判断。维护者随后批准第一版同卡实现；当前实现与验收范围以第 10 节为准。HAGS 保持开启，所有测试环境仍须隔离。
+> 研究基准：仓库 `e65358b3c091390997a6bcfda492c7d84ed278c0`。项目主线决策见 [AGENTS.md](../../AGENTS.md)、[P1.1 当前设计](../../openspec/changes/archive/2026-12-11-p1-1-architecture-assessment/design.md) 和 [长期研究 Issue #3](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3)。第 1–9 节保留评估与探针阶段的判断。维护者随后批准第一版同卡实现；当前实现与验收范围以第 10 节为准。HAGS 保持开启，所有测试环境仍须隔离。
 
 ## 1. 结论摘要
 
