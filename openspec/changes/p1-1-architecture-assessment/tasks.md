@@ -19,6 +19,6 @@
 
 ## Future decisions outside this iteration
 
-- Propose a user-coordinated game or 3DMark test only if a concrete performance decision needs whole-system evidence. Define the workload, controls, metrics, and interpretation limits before running it.
+- The first coordinated Time Spy pilot found both plugin configurations unsuitable for high-load 1440p60 replay on the tested machine. Engineering verification is complete; real-use performance acceptance is outstanding. See [stage measurements and proposed raw-video control](../../../docs/research/07-timespy-replay-pilot.md). Agree on any further whole-machine runs with the maintainer.
 - Before adding another codec or pixel format, decide shared and specialized mechanisms from that feature's actual hardware and OBS contracts rather than pre-building a generic framework.
 - Revisit major task-state, resource-ownership, or GPU-transfer architecture only with a bounded expected benefit, risk analysis, and appropriate comparison against the preserved P1 baseline.
