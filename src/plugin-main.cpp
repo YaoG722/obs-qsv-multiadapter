@@ -25,7 +25,8 @@ MODULE_EXPORT const char *obs_module_description(void)
 bool obs_module_load(void)
 {
 	try {
-		blog(LOG_INFO, "[obs-qsv-ma] Loading obs-qsv-multiadapter (P1 HEVC SDR NV12)");
+		blog(LOG_INFO,
+		     "[obs-qsv-ma] Loading obs-qsv-multiadapter (HEVC SDR NV12 raw and same-adapter texture)");
 
 		std::string err;
 		const auto adapters = qsv_ma::VplRuntime::Instance().GetAdapters(&err);
@@ -52,7 +53,8 @@ bool obs_module_load(void)
 		}
 
 		qsv_ma::RegisterHevcEncoder();
-		blog(LOG_INFO, "[obs-qsv-ma] Registered encoder 'obs_qsv_ma_hevc'");
+		blog(LOG_INFO,
+		     "[obs-qsv-ma] Registered HEVC encoders 'obs_qsv_ma_hevc' (raw) and 'obs_qsv_ma_hevc_texture' (same-adapter texture)");
 		return true;
 	} catch (const std::exception &e) {
 		blog(LOG_ERROR, "[obs-qsv-ma] Exception in obs_module_load: %s", e.what());

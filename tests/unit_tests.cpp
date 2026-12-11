@@ -550,7 +550,7 @@ void TestAsyncErrorRejectionsAndUnknownBusyTimeout()
 		CHECK(!enc.EncodeFrame(f, &pkt, &got, &err),
 		      "Invalid synchronized output must fail explicitly");
 		CHECK(!got && !pkt && err.find(mode == 0 ? "zero DataLength" : "unknown PTS or DTS") != std::string::npos,
-		      "Invalid packet must report the expected cause");
+		      "Invalid packet must report the expected cause, got: " + err);
 		enc.Close();
 	}
 
@@ -710,9 +710,9 @@ void TestCloseAbortsImmediatelyOnSyncFatalAndCallbackFatal()
 		CHECK(enc.InitForUnitTest(cfg, 4, 1024, ops, &err), "InitForUnitTest failed");
 		EncodedPacket *pkt = nullptr;
 		bool got = false;
-		CHECK(enc.EncodeFrame(f, &pkt, &got, &err) && !got, "Frame 0 enqueue");
+		CHECK(enc.EncodeFrame(f, &pkt, &got, &err) && !got, "Frame 0 enqueue: " + err);
 		f.obsPts = 1;
-		CHECK(enc.EncodeFrame(f, &pkt, &got, &err) && !got, "Frame 1 enqueue");
+		CHECK(enc.EncodeFrame(f, &pkt, &got, &err) && !got, "Frame 1 enqueue: " + err);
 
 		enc.Close();
 		const auto &diag = enc.LastCloseDiagnostics();
@@ -750,7 +750,7 @@ void TestCloseAbortsImmediatelyOnSyncFatalAndCallbackFatal()
 		CHECK(enc.InitForUnitTest(cfg, 4, 1024, ops, &err), "InitForUnitTest failed");
 		EncodedPacket *pkt = nullptr;
 		bool got = false;
-		CHECK(enc.EncodeFrame(f, &pkt, &got, &err), "Enqueue frame");
+		CHECK(enc.EncodeFrame(f, &pkt, &got, &err), "Enqueue frame: " + err);
 		enc.MarkFatalFromCallback("Simulated callback exception");
 		CHECK(enc.HasFatalError(), "MarkFatalFromCallback must mark fatal");
 		enc.Close();

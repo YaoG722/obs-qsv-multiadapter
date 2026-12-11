@@ -392,6 +392,59 @@ def verify_mp4(ffmpeg: Path, ffprobe: Path, path: Path, expect_audio_tracks: int
     return res
 
 
+def verify_texture_video_changes(ffmpeg: Path, path: Path, label: str):
+    plane_hashes = {}
+    for plane in ("y", "u", "v"):
+        vf = f"select='not(mod(n,6))',extractplanes={plane}"
+        run = subprocess.run(
+            [str(ffmpeg), "-nostdin", "-v", "error", "-i", str(path), "-map", "0:v:0",
+             "-vf", vf, "-fps_mode", "passthrough", "-f", "framemd5", "-"],
+            capture_output=True, text=True
+        )
+        require(run.returncode == 0, f"{label}: {plane} plane extraction failed: {run.stderr}")
+        hashes = [line.rsplit(",", 1)[-1].strip() for line in run.stdout.splitlines()
+                  if line and not line.startswith("#")]
+        require(len(hashes) >= 8, f"{label}: too few sampled {plane} frames: {len(hashes)}")
+        require(len(set(hashes)) >= 8,
+                f"{label}: sampled {plane} content did not change ({len(set(hashes))} unique frames)")
+        plane_hashes[plane] = len(set(hashes))
+    # The source's top-left patch cycles red -> green -> blue -> white, eight
+    # frames per phase. Decode every frame in presentation order, including wraps.
+    colors = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 255)]
+    samples = subprocess.run(
+        [str(ffmpeg), "-nostdin", "-v", "error", "-i", str(path), "-map", "0:v:0",
+         "-vf", "crop=16:16:24:24,scale=1:1", "-pix_fmt", "rgb24", "-fps_mode",
+         "passthrough", "-f", "rawvideo", "-"], capture_output=True, check=True
+    ).stdout
+    phases = []
+    for rgb in zip(samples[::3], samples[1::3], samples[2::3]):
+        errors = [max(abs(a-b) for a, b in zip(rgb, color)) for color in colors]
+        require(min(errors) < 50, f"{label}: invalid marker color {rgb}")
+        phase = errors.index(min(errors))
+        if not phases or phases[-1] != phase:
+            require(not phases or phase == (phases[-1] + 1) % 4,
+                    f"{label}: out-of-order marker transition to {phase}")
+            phases.append(phase)
+    require(len(phases) >= 8, f"{label}: too few marker transitions")
+    print(f"  [VERIFIED MARKER ORDER] {label}: {len(phases)} phases")
+    print(f"  [VERIFIED CHANGING YUV] {label}: {plane_hashes} distinct sampled frames")
+
+
+def create_texture_test_video(ffmpeg: Path, path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    markers = ",".join(
+        f"drawbox=x=0:y=0:w=128:h=128:color={color}:t=fill:enable='eq(mod(floor(n/8),4),{i})'"
+        for i, color in enumerate(("red", "lime", "blue", "white"))
+    )
+    run = subprocess.run(
+        [str(ffmpeg), "-nostdin", "-y", "-v", "error", "-f", "lavfi", "-i",
+         "testsrc2=size=2560x1440:rate=60:duration=8", "-vf", markers, "-an", "-c:v", "libx264",
+         "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p", str(path)],
+        capture_output=True, text=True
+    )
+    require(run.returncode == 0 and path.exists(), f"Failed to create texture test video: {run.stderr}")
+
+
 def disable_ws_config(obs_root: Path):
     ws_cfg = obs_root / "config" / "obs-studio" / "plugin_config" / "obs-websocket" / "config.json"
     if ws_cfg.parent.exists():
@@ -402,7 +455,8 @@ def disable_ws_config(obs_root: Path):
 
 
 def prepare_portable_profile(obs_root: Path, out_dir: Path, encoder_id: str, enc_settings: dict,
-                             ws_port: int, ws_password: str, profile_name: str = "P1Auto"):
+                             ws_port: int, ws_password: str, profile_name: str = "P1Auto",
+                             dynamic_video: Path | None = None):
     obs_root = assert_portable_obs_root(obs_root)
     out_dir = prepare_safe_output_dir(out_dir)
     cfg = obs_root / "config" / "obs-studio"
@@ -460,20 +514,34 @@ ChannelSetup=Stereo
 
     scenes = cfg / "basic" / "scenes"
     scenes.mkdir(parents=True, exist_ok=True)
-    (scenes / f"{profile_name}.json").write_text(json.dumps({
-        "current_scene": "P1Scene",
-        "current_program_scene": "P1Scene",
-        "name": profile_name,
-        "scene_order": [{"name": "P1Scene"}],
-        "sources": [
+    if dynamic_video:
+        sources = [
+            {"id": "ffmpeg_source", "name": "TextureMotion",
+             "settings": {"local_file": str(dynamic_video), "is_local_file": True,
+                          "looping": True, "restart_on_activate": False,
+                          "close_when_inactive": False, "hw_decode": False},
+             "versioned_id": "ffmpeg_source"},
+            {"id": "scene", "name": "P1Scene",
+             "settings": {"items": [{"name": "TextureMotion", "pos": {"x": 0.0, "y": 0.0},
+                                       "scale": {"x": 1.0, "y": 1.0}, "visible": True}]},
+             "versioned_id": "scene"},
+        ]
+    else:
+        sources = [
             {"id": "color_source_v3", "name": "TestColor",
              "settings": {"color": 4286530096, "width": 2560, "height": 1440},
              "versioned_id": "color_source_v3"},
             {"id": "scene", "name": "P1Scene",
              "settings": {"items": [{"name": "TestColor", "pos": {"x": 0.0, "y": 0.0},
-                                     "scale": {"x": 1.0, "y": 1.0}, "visible": True}]},
+                                       "scale": {"x": 1.0, "y": 1.0}, "visible": True}]},
              "versioned_id": "scene"},
-        ],
+        ]
+    (scenes / f"{profile_name}.json").write_text(json.dumps({
+        "current_scene": "P1Scene",
+        "current_program_scene": "P1Scene",
+        "name": profile_name,
+        "scene_order": [{"name": "P1Scene"}],
+        "sources": sources,
     }, indent=2), encoding="utf-8")
 
 
@@ -719,6 +787,8 @@ def main():
     ap.add_argument("--ffmpeg", type=Path, default=DEFAULT_FFMPEG)
     ap.add_argument("--ffprobe", type=Path, default=DEFAULT_FFPROBE)
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT)
+    ap.add_argument("--encoder-id", choices=["obs_qsv_ma_hevc", "obs_qsv_ma_hevc_texture"],
+                    default="obs_qsv_ma_hevc")
     args = ap.parse_args()
 
     args.obs_portable = assert_portable_obs_root(args.obs_portable)
@@ -767,14 +837,19 @@ def main():
         return
 
     # Mode e2e: Recording, Replay Buffer, Shared-Encoder, 15s static-source 1440p60 smoke
-    out = args.out_dir / "e2e"
+    e2e_name = "e2e_texture" if args.encoder_id == "obs_qsv_ma_hevc_texture" else "e2e"
+    out = args.out_dir / e2e_name
+    dynamic_video = None
+    if args.encoder_id == "obs_qsv_ma_hevc_texture":
+        dynamic_video = args.out_dir / "texture-input" / "testsrc2-1440p60.mp4"
+        create_texture_test_video(args.ffmpeg, dynamic_video)
     ws_port = pick_free_localhost_port()
     ws_password = secrets.token_urlsafe(18)
     profile_name = "P1Auto"
     prepare_portable_profile(
-        args.obs_portable, out, "obs_qsv_ma_hevc",
+        args.obs_portable, out, args.encoder_id,
         {"rate_control": "ICQ", "icq_quality": 28, "keyint_sec": 2, "bframes": 2, "low_power": "auto"},
-        ws_port, ws_password, profile_name
+        ws_port, ws_password, profile_name, dynamic_video
     )
     obs_exe = args.obs_portable / "bin" / "64bit" / "obs64.exe"
     proc = subprocess.Popen(
@@ -835,11 +910,15 @@ def main():
         disable_ws_config(args.obs_portable)
     require(rc == 0, f"OBS exit code {rc} != 0")
     # Decode saved media after OBS exits to keep FFmpeg out of the measured workload.
-    verify_mp4(args.ffmpeg, args.ffprobe, rec_p, 4, "E2E_HybridMP4_Recording")
-    verify_mp4(args.ffmpeg, args.ffprobe, rb1, 4, "E2E_ReplayBuffer_Standalone")
-    verify_mp4(args.ffmpeg, args.ffprobe, rec2, 4, "E2E_Shared_Recording")
-    verify_mp4(args.ffmpeg, args.ffprobe, rb2, 4, "E2E_Shared_ReplayAfterRecStop")
-    verify_mp4(args.ffmpeg, args.ffprobe, rec3, 4, "E2E_Sustained15s_1440p60")
+    media = [(rec_p, "E2E_HybridMP4_Recording"),
+             (rb1, "E2E_ReplayBuffer_Standalone"),
+             (rec2, "E2E_Shared_Recording"),
+             (rb2, "E2E_Shared_ReplayAfterRecStop"),
+             (rec3, "E2E_Sustained15s_1440p60")]
+    for path, label in media:
+        verify_mp4(args.ffmpeg, args.ffprobe, path, 4, label)
+        if dynamic_video:
+            verify_texture_video_changes(args.ffmpeg, path, label)
     print("[PASS] Portable OBS 33.0.3 E2E PASSED!")
 
 

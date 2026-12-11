@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -329,6 +330,64 @@ int main(int argc, char **argv)
 	bool b580MemSoakOnly = false;
 	bool b580CbrSoakOnly = false;
 	int b580MemSoakCycles = 80;
+	if (argc == 2 && std::string(argv[1]) == "--texture-rejection") {
+		using Microsoft::WRL::ComPtr;
+		ComPtr<ID3D11Device> device;
+		HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
+					       nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr);
+		if (FAILED(hr))
+			return 1;
+		ComPtr<IDXGIDevice> dxgi;
+		ComPtr<IDXGIAdapter> adapter;
+		DXGI_ADAPTER_DESC adapterDesc{};
+		if (FAILED(device.As(&dxgi)) || FAILED(dxgi->GetAdapter(&adapter)) ||
+		    FAILED(adapter->GetDesc(&adapterDesc)))
+			return 1;
+		uint64_t luid;
+		std::memcpy(&luid, &adapterDesc.AdapterLuid, sizeof(luid));
+		const auto adapters = VplRuntime::Instance().GetAdapters();
+		const auto target = std::find_if(adapters.begin(), adapters.end(),
+						 [&](const AdapterInfo &a) { return a.luid == luid; });
+		if (target == adapters.end())
+			return 1;
+		D3D11_TEXTURE2D_DESC desc{};
+		desc.Width = 1280;
+		desc.Height = 720;
+		desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
+		desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+		desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+		ComPtr<ID3D11Texture2D> resource;
+		ComPtr<IDXGIResource> shared;
+		ComPtr<IDXGIKeyedMutex> mutex;
+		HANDLE handle{};
+		if (FAILED(device->CreateTexture2D(&desc, nullptr, &resource)) ||
+		    FAILED(resource.As(&shared)) || FAILED(resource.As(&mutex)) ||
+		    FAILED(shared->GetSharedHandle(&handle)))
+			return 1;
+		for (HANDLE input : {static_cast<HANDLE>(nullptr), handle}) {
+			VplEncoder encoder;
+			EncoderConfig config;
+			config.width = desc.Width;
+			config.height = desc.Height;
+			std::string err;
+			if (!encoder.Init(*target, config, &err))
+				return 1;
+			uint64_t key = 0;
+			SharedNv12Texture frame{input, 0, 1, &key, 0};
+			EncodedPacket *packet = nullptr;
+			bool received = false;
+			HW_CHECK(!encoder.EncodeTexture(frame, &packet, &received, &err) && encoder.HasFatalError() &&
+					 err.find(input ? "NV12" : "handle") != std::string::npos,
+				 "Expected a specific invalid texture error: " + err);
+			HW_CHECK(key == 0 && !received && !packet, "Rejected input changed handoff or packet");
+		}
+		if (mutex->AcquireSync(0, 0) != S_OK || mutex->ReleaseSync(0) != S_OK)
+			return 1;
+		VplRuntime::Instance().Shutdown();
+		std::cout << "Texture rejection failures: " << g_failures << "\n";
+		return g_failures ? 1 : 0;
+	}
 	if (argc > 1 && std::string(argv[1]) == "--b580-mem-soak") {
 		b580MemSoakOnly = true;
 		if (argc > 2)

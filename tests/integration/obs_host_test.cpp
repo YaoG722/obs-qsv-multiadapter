@@ -285,6 +285,17 @@ int main(int argc, char **argv)
 			  << "\n";
 		TEST_CHECK(matKey && std::strstr(matKey, "pci:8086:a780:") != nullptr,
 			   "First-run materialized adapter_id should be UHD 770 while OBS renders on B580");
+		obs_encoder_t *textureEncoder = obs_video_encoder_create("obs_qsv_ma_hevc_texture",
+									  "texture_mismatch", freshSettings, nullptr);
+		obs_encoder_set_video(textureEncoder, obs_get_video());
+		PacketRecorder textureRecorder{};
+		obs_output_t *textureOutput = CreateSinkForEncoder("texture_mismatch_sink", textureEncoder, &textureRecorder);
+		bool textureStarted = obs_output_start(textureOutput);
+		const char *textureError = obs_encoder_get_last_error(textureEncoder);
+		TEST_CHECK(!textureStarted && textureError && std::strstr(textureError, "LUID"),
+			   "Texture encoder must reject the persisted UHD adapter on a B580 render mix");
+		obs_output_release(textureOutput);
+		obs_encoder_release(textureEncoder);
 		obs_properties_destroy(props);
 		obs_data_release(freshSettings);
 
