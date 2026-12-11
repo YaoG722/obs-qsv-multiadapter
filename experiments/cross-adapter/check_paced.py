@@ -7,22 +7,32 @@ out=Path(sys.argv[1])
 groups=[]
 for line in (out/"trace.txt").read_text().splitlines():
     if line.startswith("session"):
-        _, count, tail=line.split()
-        groups.append((int(count),int(tail),[]))
+        values=line.split()
+        if len(values)==3:
+            _,count,tail=values
+            waits=forced=attempts=0
+        else:
+            _,count,tail,waits,forced,attempts=values
+        groups.append((int(count),int(tail),int(waits),int(forced),int(attempts),[]))
     else:
-        groups[-1][2].append(list(map(int,line.split())))
+        groups[-1][5].append(list(map(int,line.split())))
 sequences=[]
 colors=[]
-for count,tail,rows in groups:
+for count,tail,waits,forced,attempts,rows in groups:
     consumed=[r for r in rows if r[7]>=0]
-    if len(rows)!=count or [r[7] for r in consumed]!=[r[0] for r in rows[:count-tail]]:
+    if len(rows)!=count:
+        raise ValueError("callback accounting mismatch")
+    if [r[7] for r in consumed]!=[r[0] for r in rows[:count-tail]]:
         raise ValueError("FIFO mismatch")
+    if (attempts and forced>attempts) or waits>count:
+        raise ValueError("invalid deterministic readiness counters")
     colors.append({r[7]:r[15:17] for r in consumed if len(r)>=18})
     markers={r[7]:r[9] for r in consumed}
     pts=sorted(r[8] for r in rows if r[8]>=0)
     if len(set(pts))!=len(pts): raise ValueError("duplicate packet timestamp")
     sequences.append({p:markers[p] for p in pts})
-    print("calls/tail/packets/max depth",count,tail,len(pts),max(r[6] for r in rows))
+    full_waits=[r[18] for r in rows if len(r)>18]
+    print("calls/tail/full waits/forced maps/packets/max depth/max wait ms",count,tail,waits,forced,len(pts),max(r[6] for r in rows),max(full_waits,default=0)/1000)
     print("consecutive repeated input marker",sum(a[9]==b[9] for a,b in zip(consumed,consumed[1:])))
     print("first target us",consumed[0][5],consumed[0][10:])
     for column in [2,3,4,5,10,11,12,13,14]:

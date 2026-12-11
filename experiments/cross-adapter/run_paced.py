@@ -7,7 +7,7 @@ sys.path.insert(0,str(Path("tests/integration").resolve()))
 import run_portable_obs_suite as t
 
 base=Path("_sandbox/stage-portable").resolve()
-root=t.assert_portable_obs_root(base/"obs")
+root=t.assert_portable_obs_root(Path(os.environ.get("STAGE_OBS_ROOT",str(base/"obs"))))
 clip=base/"marker-yuv.mkv"
 # Ten vertical bits, black/white limited-range luma. Scale nearest-neighbour.
 if not clip.exists():
@@ -15,13 +15,17 @@ if not clip.exists():
         "nullsrc=s=20x16:r=60,geq=lum='75+102*bitand(floor(N/pow(2,floor(X/2))),1)':cb='108+12*mod(N,4)':cr='145-10*mod(floor(N/4),4)',scale=2560:1440:flags=neighbor",
         "-frames:v","600","-c:v","libx264","-preset","ultrafast","-threads","4",str(clip)],check=True)
 order=os.environ.get("STAGE_ORDER","01")
-if order not in ("01","10"): raise ValueError("use STAGE_ORDER 01 or 10")
+if order not in ("00","01","10","11"): raise ValueError("use STAGE_ORDER 00, 01, 10 or 11")
+idle_seconds=float(os.environ.get("STAGE_IDLE_SECONDS","5"))
+if idle_seconds < 0: raise ValueError("STAGE_IDLE_SECONDS cannot be negative")
 name="StagingTrial"
+encoder_id=os.environ.get("STAGE_ENCODER_ID","obs_qsv_ma_stage_trial")
+adapter_id=os.environ.get("STAGE_ADAPTER_ID","pci:8086:a780:d0001458@0000:00:02.0")
 out=base/("run-"+str(int(time.time())))
 port=t.pick_free_localhost_port()
 pw=secrets.token_urlsafe(20)
-t.prepare_portable_profile(root,out,"obs_qsv_ma_stage_trial",
-    {"adapter_id":"pci:8086:a780:d0001458@0000:00:02.0","rate_control":"ICQ","icq_quality":28,"bframes":2,"keyint_sec":2},
+t.prepare_portable_profile(root,out,encoder_id,
+    {**({"adapter_id":adapter_id} if adapter_id else {}),"rate_control":"ICQ","icq_quality":28,"bframes":2,"keyint_sec":2},
     port,pw,name,clip)
 exe=root/"bin/64bit/obs64.exe"
 p=subprocess.Popen([str(exe),"--portable","--multi","--disable-updater","--disable-shutdown-check","--profile",name,"--collection",name],cwd=exe.parent,env={**os.environ,"STAGE_TRACE":str(out/"trace.txt"),"STAGE_ORDER":order})
@@ -37,7 +41,7 @@ try:
         before=set(out.glob("*.mp4"))
         stop_count=log.read_text("utf8",errors="replace").count("Replay Buffer Stop")
         idle=time.monotonic()
-        time.sleep(5)
+        time.sleep(idle_seconds)
         waited=time.monotonic()-idle
         tick=ctypes.c_longlong()
         ctypes.windll.kernel32.QueryPerformanceCounter(ctypes.byref(tick))
@@ -62,9 +66,10 @@ try:
             if time.monotonic()>deadline: raise RuntimeError("stop log timeout")
             time.sleep(.1)
         deadline=time.monotonic()+10
-        while not (out/"trace.txt").exists() or (out/"trace.txt").read_text().count("session ")<=cycle:
-            if time.monotonic()>deadline: raise RuntimeError("destroy timeout")
-            time.sleep(.1)
+        if encoder_id == "obs_qsv_ma_stage_trial":
+            while not (out/"trace.txt").exists() or (out/"trace.txt").read_text().count("session ")<=cycle:
+                if time.monotonic()>deadline: raise RuntimeError("destroy timeout")
+                time.sleep(.1)
 
 finally:
     ws.close()

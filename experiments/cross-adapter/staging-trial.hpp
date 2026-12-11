@@ -20,13 +20,14 @@ class StagingTrial {
         int64_t input, consumed = -1, packet = -1;
         uintptr_t handle;
         std::array<int,5> stages{};
-        int acquireUs{}, releaseUs{}, mapUs{}, backendUs{}, depth{}, u{}, v{}, marker = -1;
+        int acquireUs{}, releaseUs{}, mapUs{}, backendUs{}, fullWaitUs{}, depth{}, u{}, v{}, marker = -1;
     };
     Ptr<ID3D11Device> device;
     Ptr<ID3D11DeviceContext> context;
     std::array<Slot, 3> slots;
     std::vector<Row> rows;
     size_t head{}, pending{};
+    size_t mapAttempts{}, forcedNotReady{}, fullWaitEvents{};
     UINT width, height;
     LONGLONG firstPacketTick{};
     static void check(HRESULT hr, const char *operation)
@@ -43,8 +44,14 @@ class StagingTrial {
         auto &old=slots[head];
         D3D11_MAPPED_SUBRESOURCE mapped{};
         auto start=Clock::now();
-        HRESULT hr=context->Map(old.texture.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&mapped);
-        r.mapUs=us(start);
+        HRESULT hr = DXGI_ERROR_WAS_STILL_DRAWING;
+        ++mapAttempts;
+        if (forcedNotReady < forcedNotReadyLimit()) {
+            ++forcedNotReady;
+        } else {
+            hr=context->Map(old.texture.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&mapped);
+        }
+        r.mapUs+=us(start);
         *got=false;
         if (hr!=DXGI_ERROR_WAS_STILL_DRAWING) {
             check(hr,"map");
@@ -77,6 +84,14 @@ class StagingTrial {
         }
         return true;
     }
+    static size_t forcedNotReadyLimit()
+    {
+        static const size_t limit=[] {
+            const char *value=std::getenv("STAGE_FORCE_NOT_READY");
+            return value ? static_cast<size_t>(std::strtoul(value,nullptr,10)) : size_t{0};
+        }();
+        return limit;
+    }
 public:
     StagingTrial(uint64_t luid, UINT w, UINT h) : width(w), height(h)
     {
@@ -95,15 +110,17 @@ public:
     }
     ~StagingTrial()
     {
-        blog(LOG_INFO,"[stage-trial] callbacks=%zu tail=%zu",rows.size(),pending);
+        blog(LOG_INFO,"[stage-trial] callbacks=%zu tail=%zu full_wait_events=%zu forced_not_ready=%zu map_attempts=%zu",
+             rows.size(),pending,fullWaitEvents,forcedNotReady,mapAttempts);
         if (auto path=std::getenv("STAGE_TRACE")) {
             std::ofstream out(path,std::ios::app);
-            out<<"session "<<rows.size()<<" "<<pending<<"\n";
+            out<<"session "<<rows.size()<<" "<<pending<<" "<<fullWaitEvents<<" "
+               <<forcedNotReady<<" "<<mapAttempts<<"\n";
             for (const auto &r : rows) {
                 out<<r.input<<' '<<r.handle<<' '<<r.acquireUs<<' '<<r.releaseUs<<' '<<r.mapUs<<' '
                    <<r.backendUs<<' '<<r.depth<<' '<<r.consumed<<' '<<r.packet<<' '<<r.marker;
                 for (int value:r.stages) out<<' '<<value;
-                out<<' '<<r.u<<' '<<r.v<<' '<<firstPacketTick<<'\n';
+                out<<' '<<r.u<<' '<<r.v<<' '<<firstPacketTick<<' '<<r.fullWaitUs<<'\n';
             }
         }
     }
@@ -117,9 +134,24 @@ public:
         r.handle=reinterpret_cast<uintptr_t>(in.sharedHandle);
         const bool wasFull=pending==slots.size();
         if (wasFull) {
-            if (!consume(encoder,packet,got,err,r)) return false;
-            if (pending==slots.size())
-                throw std::runtime_error("all staging slots occupied; oldest still drawing");
+            const auto waitStart=Clock::now();
+            bool waitRecorded=false;
+            do {
+                if (!consume(encoder,packet,got,err,r)) return false;
+                if (pending<slots.size()) {
+                    if (Clock::now()-waitStart>std::chrono::milliseconds(16))
+                        throw std::runtime_error("oldest staging frame became readable after the 16 ms deadline");
+                    break;
+                }
+                if (Clock::now()-waitStart>=std::chrono::milliseconds(16))
+                    throw std::runtime_error("oldest staging frame did not become readable within 16 ms");
+                if (!waitRecorded) {
+                    ++fullWaitEvents;
+                    waitRecorded=true;
+                }
+                Sleep(1);
+            } while (true);
+            r.fullWaitUs=us(waitStart);
         }
         Ptr<ID3D11Texture2D> src;
         check(device->OpenSharedResource(in.sharedHandle,IID_PPV_ARGS(&src)),"open");
