@@ -58,7 +58,7 @@ ffprobe 核对官方托盘/C/D 三份回放均为视频加四轨音频，视频�
 
 ## 正式 E/F 配对（2026-12-11）
 
-按复审建议，实际测试用纯捕获 E 对纯 raw F，而不是纹理编码加 raw。两轮均为完整 Time Spy、管理员 Portable OBS、同一 TimeSpy 场景/游戏捕获配置、隐藏到托盘；录像、回放、直播、虚拟摄像头关闭。HWiNFO 从 16:47 连续记录。E 的 OBS PID 23728、F 的 PID 28916，均由各自新启动器收尾；F profiler 和 E profiler 均在正常退出时写入。运行中的模块路径由 Get-Process.Modules 按 PID 核验为隔离 Portable 的 raw-delivery.dll，两轮 SHA-256 均为 5CFD915A22ECEB8F0E6CA6CA9FDEF12C8696D6F1FEC39C29CC9557CF5F5D8DCC。游戏捕获日志确认两轮均成功建立 D3D12 shared texture capture；GT2 开始后约 8 秒才再次成功 hook，但该段其余时间有成功记录。该边缘缺口应保留在解释中。
+按复审建议，实际测试用纯捕获 E 对纯 raw F，而不是纹理编码加 raw。两轮均为完整 Time Spy、管理员 Portable OBS、同一 TimeSpy 场景/游戏捕获配置、隐藏到托盘；录像、回放、直播、虚拟摄像头关闭。HWiNFO 从 16:47 连续记录。E 的 OBS PID 23728、F 的 PID 28916，均由各自新启动器收尾；F profiler 和 E profiler 均在正常退出时写入。运行中的模块路径由 Get-Process.Modules 按 PID 核验为隔离 Portable 的 raw-delivery.dll，两轮实际加载时 SHA-256 均为 5CFD915A22ECEB8F0E6CA6CA9FDEF12C8696D6F1FEC39C29CC9557CF5F5D8DCC。之后按提交的构建说明从相同源码复建成功；PE 时间戳使新 DLL 文件哈希不同，因此这里记录的是每个测试进程实际加载映像的哈希，而不是事后重建件的哈希。游戏捕获日志确认两轮均成功建立 D3D12 shared texture capture；GT2 开始后约 8 秒才再次成功 hook，但该段其余时间有成功记录。该边缘缺口应保留在解释中。
 
 3DMark 成绩原件已复制到 E/F 子目录。E SHA-256 7407A5243721BCB9F730E10631CA76180BEF4DCD4254693A25590C7200693408；F SHA-256 4DAC52EA2D936D9093B7D67A86F91C07AFD07A69C96A0BB075438EE5AD298FC3。成绩、窗口统计如下。FPS 分布以 3DMark workload UTC 事件确定的有效区间及 RawMonitoringData 时间点计算，约每 40 ms 一点；OBS 窗口为同区间首末 WebSocket 样本差。GPU 分数和相对变化比整轮综合分更适合此图形工作负载。
 
@@ -82,6 +82,6 @@ E 总分 14877、图形 14747、CPU 15665，紧邻此前官方托盘组 14823 / 
 ### 原始数据与遗留项
 
 - 本轮 Portable、stats、OBS 日志和 profiler 均在 _sandbox/raw-pair/portable/、E-20261211-164732/、F-20261211-165924/。E/F 成绩包分别在对应目录，HWiNFO 连续 CSV 为 _sandbox/raw-pair/EF-hwinfo.csv。
-- 原始成绩包包含系统信息，仅留在隔离目录；提交文档只记录必要的脱敏指标、hash 和测试条件。
+- 原始成绩包包含系统信息，仅留在隔离目录；提交文档只记录必要的脱敏指标、hash 和测试条件。HWiNFO CSV 在停止记录后固定为对应本轮数据。
 - HWiNFO 记录文件仍由 HWiNFO 占用并继续更新，停止记录后才得到最终文件大小。OBS PID 23728 与 28916 已各自正常退出。不要根据进程名终止其他实例。
 - 当前建议优先围绕 OBS 普通帧 stage/map/readback 做小范围源码定位与最小可行实验，再决定是否需要有界优化及回归。真实编码下的交互成本、最终解决策略仍待验证。相关长期数据通路权衡见 [Issue #3](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3)。
