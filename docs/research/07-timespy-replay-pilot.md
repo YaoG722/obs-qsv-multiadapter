@@ -79,6 +79,57 @@ E 总分 14877、图形 14747、CPU 15665，紧邻此前官方托盘组 14823 / 
 
 纯 raw 已在游戏图形段产生与插件试验同类的约 4% 吞吐损失和 46–60% 渲染失约，且普通编码器没有启动。因此普通帧交付机制这一整段工作足以造成当前症状，应先研究 OBS stage/map/readback 在繁忙渲染 GPU 上的长尾与其调用线程语义。插件 VPL 后端不是该症状的必要条件。F 输出跳帧为零不代表已交付视频质量，因为这是空消费者。与此同时，本试验不说明实际录制中 raw 与纹理消费者并存的交互，也不能量化 VPL 对游戏性能的额外边际成本。历史 C 同卡 B580 的输出队列积压仍是独立的第二个问题；需在输入路径改善后，再用 VPL 分段计时解释。当前证据足以确定研究顺序，不能单独批准纹理共享、换图形 API 或移除 OBS 普通帧路径等架构方案。
 
+## Intel Arc / HAGS 历史过载问题与 E/F 回读结果（2026-12-11）
+
+本节将用户补充的历史背景与 E/F 诊断证据并列记录。它们具有相邻的性能症状，但证据不支持把它们归结为单一根因。
+
+### 历史报告和官方回应
+
+- **外部问题记录，不是受控测试。** Intel GPU 社区 Issue [#940](https://github.com/IGCIT/Intel-GPU-Community-Issue-Tracker-IGCIT/issues/940) 于 2025-01 报告 B580 在 OBS 中出现过载及跳帧，报告涉及当时的 B580 驱动、Windows 11 和多种使用情境。讨论中显卡任务管理器引擎归属一度有分歧，用户样本包含桌面捕获、不同游戏、编码格式和源配置，不能单独判定是编码单元饱和、OBS 渲染失约还是驱动调度问题。
+- **可核对的 Intel 人员陈述。** Issue #940 的 Intel 工程师在 2025-08-25 表示，驱动 32.0.101.7026 含“应能解决或至少大部分缓解”该问题的改进，并请求用户按实际配置测试。2025-09 至 10 月同一讨论仍报告个别游戏/配置有渲染或编码滞后，也有另一位用户称只在叠加摄像头源时触发。Intel 工程师称观察到游戏标题差异，最后关闭该支持 Issue 时说明其当前测试条件下没有复现，并称其他 OBS 问题由其他票据跟踪。这里没有公开内部缺陷单、代码差异或特定修复说明。
+- **对本机现状的含义。** 用户近期观察到新版 OBS、Windows 和驱动上的官方 B580 QSV 明显改善，和“驱动后续确有相关改进”相符，但不能据此判定本机变化来自哪一个组件，也不能把社区 Issue 的单配置结果等同本机复现。用户报告的当前版本变化是重要观察，仍缺少在旧/新软件组合受控对照。
+
+### OBS 33.0.3 路径契约及提交历史
+
+固定源码基准为 OBS `33.0.3` commit `f2aa9ce69caa7239ef26660b5889de4f53d9880e`。`libobs/obs-video.c` 的普通帧路径以两张 texture/staging surface 轮转；`render_video` 完成当前帧后，`output_frame` 对上一张 staging surface 调用 `gs_stagesurface_map`，然后把映射数据同步交给 `output_video_data`。D3D11 实现最终调用 `ID3D11DeviceContext::Map(..., D3D11_MAP_READ, 0, ...)`，flags 为 0，没有 `D3D11_MAP_FLAG_DO_NOT_WAIT`。因此这个 API 调用允许等待资源可读，且 profiler 的 `download_frame` 覆盖的是其上层调用墙钟时间。它不能说明等待具体来自 GPU 执行、copy 依赖、驱动调度或 CPU 线程被抢占。两张 surface 的轮转给 GPU/CPU 留出一帧级流水间隔，但不保证前一张 surface 到 Map 时已完成。
+
+`obs-qsv11` 在渲染适配器支持且编码器接受纹理时，`encode_texture2` 把共享纹理交给其 QSV texture encoder；多适配器等条件下 `obs_qsv_create_tex` 会 reroute 到普通帧 encoder。P1 E/F 的空 raw consumer 同样启用了普通帧交付，且无编码器，因而 raw 路径足以产生所见损失。它没有运行 VPL 后端，也没有测得编码提交、VPL Map/copy/sync 的边际成本。
+
+OBS 33.0.3 仍在检测到 HAGS 时记录状态；在启用 `USE_GPU_PRIORITY` 的构建中，D3D11 device 初始化仍将 GPU priority 设置限定为非 Intel vendor。该条件可由固定源码 `d3d11-subsystem.cpp` 的 655–660 行及 blame 核对。相关优先级逻辑源自 2019 年代码，2023 年调整为 HAGS 开启时使用 HIGH scheduling class；本次检索未发现近期为 Intel 移除此排除条件的提交。构建是否实际定义 `USE_GPU_PRIORITY` 还取决于 `GPU_PRIORITY_VAL`，而且此 OBS CMake 变量与当前 E/F 中未独立核实的二进制编译选项有关。因此不能把 Intel 优先级排除写成当前机器实际调度参数已确定，更不能将其认定为回读长尾的根因。
+
+上游 OBS 提交历史中有两项与背景相关但不足以解释改善的变更：`7f94906d5`（合入 2025-03）为 Battlemage 且 oneVPL 2.13+ 的 CBR 调整 buffer 与 WinBRC 参数；这和本机 ICQ HEVC Time Spy 测试条件不同。`7a870fd92`（2024-06）修正多厂商系统的 MFX implementation index 映射；它影响设备选择正确性，不是已知的高负载调度修复。对固定 `obs-video.c` 回读调用、QSV texture callback 及可检索的 33.0.3 上游历史，没有发现可直接说明本机最近改善的 OBS 侧修复。该结论限于该仓库源码和公开历史，不能排除 Windows、显示驱动、Intel runtime 或未公开修复。
+
+### E/F 现象与原因边界
+
+**实测事实。** 2026-12-11 两轮完整 Time Spy 的 E 仅捕获、F 捕获加空 raw callback。F 相对 E 图形分下降 4.16%，GT1/GT2 平均 FPS 各下降约 4.16%/4.17%，OBS 渲染分别错过 46.3%/59.5% 时隙，输出跳帧为零。F 的 `download_frame` P99 为 50.487 ms、最大 76.609 ms；render conversion、staging 和 flush 的 P99 均小于 1 ms。E/F 各一轮，时间序列采样不是独立重复样本。
+
+**强证据支持的定位。** 空 callback 在 CPU 上开销极低，而回读阶段占据 OBS 图形线程的长尾；因此 GPU staging 数据交付路径足以复现症状，且阻塞出现在插件 encoder 调用之前。它使优先调查普通帧 staging/Map 合理。它不能将长尾唯一归于 Map 的内部实现，因为 `download_frame` profiler 还受调用线程调度影响，且 F 与 E 的差异包含 OBS 开启 raw 路径后的完整行为。
+
+**未证实的关系。** 历史 B580 “encoder overload” 报告涉及 OBS 滞后、源合成、媒体引擎利用率解读、驱动和特定游戏，属于更宽的端到端症状。E/F 的零编码负载证明插件 VPL 不是 raw-only 症状的必要条件，但没有测试官方纹理 QSV、官方 QSV fallback 与 raw-only 在相同新版本/负载下的边际区别。历史报告与本机 raw-only 回读长尾可能共享 GPU/驱动调度压力，也可能是不同阶段的独立故障。
+
+### 局部改善与异步交付可行性
+
+当前局部方案的主要成本是等待时点和等待所在的线程。`D3D11_MAP_READ` 对 staging resource 的 Map 是同步 CPU 可见性边界；OBS 已用独立 surface 并延后到下一次循环 Map，但繁忙设备仍可产生长尾。盲目增加 staging 深度或改成 NOWAIT 并不自动降低总成本：这会改变队列积压、丢帧/重复帧策略、内存驻留和时间戳语义，若持续消费速率低于生产速率，等待只会移位或缓存继续增长。当前 repo 的 E/F 也未给出一个可证明安全、维持固定延迟的局部参数调整。
+
+OBS 公开 texture encoder callback 提供潜在的插件内局部试验入口，但不等于可直接复用的异步 raw 回读 API。插件可在 D3D11 render callback/graphics context 内复制纹理到其拥有的 staging ring，并由专用线程稍后 Map；若该线程 Map 尚未完成的资源，仍会阻塞，但不再直接卡住 OBS graphics thread。工程上需要明确 callback 纹理寿命与锁键协议、在 OBS graphics context 内提交 copy 的接口、线程间 fence/query 同步、ring 满时的有界背压和帧丢弃政策、PTS/DTS、设备销毁与重置、同卡/跨卡绑定以及和其他 encoder 的共存。D3D11 immediate context 通常不是任意线程并发使用的对象；把 Map 移到工作线程前必须确认图形设备锁/上下文契约，不能简单跨线程调用。OBS 自己的普通 raw 输出仍会同步回读，所以仅添加 texture encoder 不会关闭现有 raw 路径；必须确认 encoder 被路由为纯 texture consumer 且没有 raw consumer 共存。此设计可能把等待从 OBS graphics thread 移走，但不会消除 copy、资源依赖或总 GPU 工作。
+
+另一种局部上游改进是保留 OBS 当前两面 staging 轮转，但增加非阻塞完成查询，在 surface 未就绪时做有界重试/丢帧。它需要上游改变 raw-frame 交付契约和缓存/跳帧统计，并处理两面都未完成的连续过载。它不会适合作为独立插件的内部补丁，也可能以更高的 render/output cadence 失配或视频丢帧换取游戏帧时间。只有 ETW/GPUView 或专门的 event/query 实验确认 Map 等待的含义、完成延迟分布和可用空隙后，才能判断其价值。
+
+### 当前技术判断与后续验证边界
+
+1. 保留 OBS 普通帧与 oneVPL 内部 surface 的已验收工程基线，不据 E/F 直接重写数据通路。现有差异首先使 OBS 普通帧路径成为诊断优先项；VPL 后端的额外成本仍需和稳定的输入交付基线分开测。
+2. 官方 QSV 的近期改善具有外部历史依据，但准确修复层级未知。当前数据支持“实际表现改善”，不支持“已确认由 OBS 某次提交修复”或“已经证明 Intel/HAGS 问题消失”。Intel 历史公开 issue 的 32.0.101.7026 改进说明与 OBS 固定版本中未见同期 Intel priority / readback 修复，提示驱动侧是一个合理候选，不是因果证明。
+3. 之后若实际负载再现问题，低成本首选是从 E/F 同一隔离 Portable 保留原配置，按日志确认实际 path、加载模块、编码器是否进入 texture/raw fallback，并开启 OBS profiler；辅以 HWiNFO 引擎指标。仅在能区分 Map/GPU 队列/CPU 调度时追加短 WPR/WPA 或 GPUView trace。比较官方 QSV texture、官方 fallback、插件 raw 时，必须将渲染设备、编码设备、输出格式、同一场景和其它 raw consumers 列明。
+4. 不重复完整 Time Spy 或资源 soak。若未来决定实现异步插件交付，先用 OBS 33.0.3 公开 texture callback 在隔离 Portable 中验证纹理锁/同步和单帧交付，再做短硬件/端到端配对；若考虑修改 OBS raw staging 则独立提出契约、丢帧策略及上游维护成本。真实游戏/3DMark 复测仍需先与用户确定条件。
+
+关键上游与外部来源：
+
+- [OBS 33.0.3 普通帧 staging/map 路径](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/libobs/obs-video.c#L409-L442) · [readback 和帧交付调用](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/libobs/obs-video.c#L586-L613) · [D3D11 staging Map 实现](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/libobs-d3d11/d3d11-subsystem.cpp#L2863-L2872)
+- [OBS 33.0.3 D3D11 HAGS 与 Intel priority 条件](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/libobs-d3d11/d3d11-subsystem.cpp#L435-L460) · [GPU priority 限定为 non-Intel](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/libobs-d3d11/d3d11-subsystem.cpp#L645-L660)
+- [OBS QSV texture fallback 选择](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/plugins/obs-qsv11/obs-qsv11.c#L836-L892) · [QSV texture callback](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/plugins/obs-qsv11/obs-qsv11.c#L1240-L1288)
+- [OBS Battlemage CBR 参数调整提交](https://github.com/obsproject/obs-studio/commit/7f94906d5f76d01e0f599f724462edb7bcae0824) · [OBS 多厂商 implementation index 修复](https://github.com/obsproject/obs-studio/commit/7a870fd9231286ee7af6eceb22a2a865675b07da)
+- [Intel GPU Community B580 OBS 过载报告及 Intel 工程师后续回应](https://github.com/IGCIT/Intel-GPU-Community-Issue-Tracker-IGCIT/issues/940)
+
 ### 原始数据与遗留项
 
 - 本轮 Portable、stats、OBS 日志和 profiler 均在 _sandbox/raw-pair/portable/、E-20261211-164732/、F-20261211-165924/。E/F 成绩包分别在对应目录，HWiNFO 连续 CSV 为 _sandbox/raw-pair/EF-hwinfo.csv。
