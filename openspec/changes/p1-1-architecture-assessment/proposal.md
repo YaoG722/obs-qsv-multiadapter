@@ -30,3 +30,7 @@ None. The formal P1 specs remain the current behavior contract. Any intentional 
 - Inputs include the P1 baseline, current implementation, pinned OBS 33.0.3 and oneVPL 2.17 sources, official QSV, third-party implementation comparisons, and experiments under `docs/research/`.
 - In-scope work includes architecture analysis and bounded isolated same-adapter texture feasibility experiments. Production encoder behavior and formal P1 capabilities are out of scope until a reviewed follow-up Change.
 - No changes to daily OBS, user configuration, HAGS, system settings, or graphics drivers. No main merge, OpenSpec archive, codec expansion, or major architecture commitment is included.
+
+## Implementation handoff
+
+The maintainer approved the internal-surface same-adapter copy route after the probe review. Integration, negative cases and Portable OBS verification belong to the successor Change `same-adapter-texture-input`. The last research-only code baseline is `e2311b6`.

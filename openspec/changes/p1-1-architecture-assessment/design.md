@@ -31,3 +31,7 @@ P1 functional behavior is accepted and archived. The P1 source baseline is `1420
 ## Verification approach
 
 Use the optimized `windows-release` preset as the repeatable software baseline. Register tests that are deterministic and safe for CTest, including Python verifier unit tests under optimized interpreter mode. Keep hardware matrix, media validation, and Portable OBS E2E as explicit environment-dependent steps. For each source change, run the narrow tests that exercise its contract, then Release build, CTest, strict OpenSpec validation, and diff checks as appropriate. Do not interpret test success as proof beyond the assertions and conditions actually covered.
+
+## Implementation handoff
+
+The maintainer approved the internal-surface same-adapter copy route after the probe review. Integration, negative cases and Portable OBS verification belong to the successor Change `same-adapter-texture-input`. The last research-only code baseline is `e2311b6`.
