@@ -384,6 +384,32 @@ int main(int argc, char **argv)
 		}
 		if (mutex->AcquireSync(0, 0) != S_OK || mutex->ReleaseSync(0) != S_OK)
 			return 1;
+		// A real NV12 mutex starts at key 0. Asking for key 7 must time out
+		// without releasing key 1 or disturbing the available key.
+		desc.Format = DXGI_FORMAT_NV12;
+		if (FAILED(device->CreateTexture2D(&desc, nullptr, &resource)) ||
+		    FAILED(resource.As(&shared)) || FAILED(resource.As(&mutex)) ||
+		    FAILED(shared->GetSharedHandle(&handle)))
+			return 1;
+		{
+			VplEncoder encoder;
+			EncoderConfig config;
+			config.width = desc.Width;
+			config.height = desc.Height;
+			std::string err;
+			if (!encoder.Init(*target, config, &err))
+				return 1;
+			uint64_t key = 7;
+			SharedNv12Texture frame{handle, key, 1, &key, 0};
+			EncodedPacket *packet = nullptr;
+			bool received = false;
+			HW_CHECK(!encoder.EncodeTexture(frame, &packet, &received, &err) &&
+					 encoder.HasFatalError() && err.find("mutex timed out") != std::string::npos,
+				 "Expected keyed mutex timeout: " + err);
+			HW_CHECK(key == 7 && !received && !packet, "Timeout changed handoff or packet");
+			HW_CHECK(mutex->AcquireSync(0, 0) == S_OK && mutex->ReleaseSync(0) == S_OK,
+				 "Timeout disturbed original available key");
+		}
 		VplRuntime::Instance().Shutdown();
 		std::cout << "Texture rejection failures: " << g_failures << "\n";
 		return g_failures ? 1 : 0;

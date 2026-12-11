@@ -309,6 +309,8 @@ private:
 	bool HandleBusySyncPoint(mfxSyncPoint syncp, NoProgressBudget &budget, std::string *errOut);
 	bool GrowIdleSlotBuffer(TaskSlot &slot, std::string *errOut);
 	bool PopPendingToOutput(EncodedPacket **outPacket, bool *receivedPacket) noexcept;
+	bool CopySharedTexture(const SharedNv12Texture &texture, mfxFrameSurface1 *surf,
+			       NoProgressBudget &budget, std::string *errOut);
 	bool EncodeFrameInternal(int64_t obsPts, const RawNv12Frame *rawFrame,
 			 const SharedNv12Texture *texture, EncodedPacket **outPacket,
 			 bool *receivedPacket, std::string *errOut);
@@ -341,15 +343,6 @@ private:
 	size_t m_pendingBytes = 0;
 	size_t m_maxPendingPackets = 12;
 	EncodedPacket m_outputPacket{};
-	uint64_t m_textureAcquireSamples = 0;
-	uint64_t m_textureAcquireTotalUs = 0;
-	uint64_t m_textureAcquireOver1ms = 0;
-	uint64_t m_textureAcquireMaxUs = 0;
-	uint64_t m_textureGetSurfaceTotalUs = 0;
-	uint64_t m_textureGetSurfaceMaxCallUs = 0;
-	uint64_t m_textureGetSurfaceOver1ms = 0;
-	uint64_t m_textureBackpressureTotalUs = 0;
-	uint64_t m_textureBackpressureMaxUs = 0;
 };
 
 } // namespace qsv_ma

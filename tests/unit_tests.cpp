@@ -70,7 +70,7 @@ struct FakeSurfacePool {
 			++self->mapCount;
 			s->Data.Y = self->yBuf.data();
 			s->Data.UV = self->uvBuf.data();
-			s->Data.Pitch = static_cast<mfxU16>(self->yBuf.size() / 16);
+			s->Data.Pitch = static_cast<mfxU16>(s->Info.Width);
 			return MFX_ERR_NONE;
 		};
 		iface.Unmap = [](mfxFrameSurface1 *s) -> mfxStatus {
@@ -83,6 +83,8 @@ struct FakeSurfacePool {
 			++self->releaseCount;
 			return MFX_ERR_NONE;
 		};
+		surf.Info.Width = static_cast<mfxU16>(w);
+		surf.Info.Height = static_cast<mfxU16>(h);
 		surf.FrameInterface = &iface;
 	}
 };

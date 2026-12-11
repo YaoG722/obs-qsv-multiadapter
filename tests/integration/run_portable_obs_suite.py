@@ -344,7 +344,7 @@ def wait_rb_state(ws: ObsWsClient, expect_active: bool, timeout_s: float = 30.0)
 
 
 def verify_mp4(ffmpeg: Path, ffprobe: Path, path: Path, expect_audio_tracks: int, label: str,
-               video_codec: str = "hevc") -> dict:
+               video_codec: str = "hevc", expected_size: tuple[int, int] = (2560, 1440)) -> dict:
     require(path.exists() and path.stat().st_size > 1000, f"Missing/tiny file: {path}")
     info = json.loads(subprocess.check_output(
         [str(ffprobe), "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)],
@@ -354,7 +354,7 @@ def verify_mp4(ffmpeg: Path, ffprobe: Path, path: Path, expect_audio_tracks: int
     a_streams = [s for s in info["streams"] if s["codec_type"] == "audio"]
     require(len(v_streams) == 1 and v_streams[0]["codec_name"] == video_codec,
             f"{label}: expected one {video_codec} video stream")
-    require((v_streams[0]["width"], v_streams[0]["height"]) == (2560, 1440),
+    require((v_streams[0]["width"], v_streams[0]["height"]) == expected_size,
             f"{label}: unexpected video dimensions")
     require(len(a_streams) == expect_audio_tracks,
             f"{label}: expected {expect_audio_tracks} audio streams, found {len(a_streams)}")
