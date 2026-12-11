@@ -38,3 +38,6 @@ OBS 33.0.3's GPU encode path invokes `encode_texture2` on its GPU encode thread 
 ## Migration Plan
 
 No existing encoder ID or stored raw configuration changes. Deploy the new encoder only to `_sandbox/obs-portable/`. Rollback consists of removing the texture encoder registration/package and retaining the raw encoder build. Do not install into daily OBS.
+### Reviewed handoff and surface preparation
+
+Validation precedes mutex acquisition. Only non-throwing copy commands run before the single ReleaseSync. Publish OBS's proposed next key only on successful release. A timeout or abandoned mutex is fatal to this encoder. OBS owns resource recreation. Cap the mutex wait at one second within the remaining backend budget. Fill any crop-outside coded area using chroma-aligned edge strips. Aligned input uses one copy. The completed acquisition study is preserved in report 08 §10; use the OBS callback profiler for routine comparisons.

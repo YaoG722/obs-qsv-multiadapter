@@ -27,7 +27,7 @@
 
 #### Scenario: Preserve texture ownership and keyed-mutex handoff on failures
 - **WHEN** texture open、mutex acquisition、VPL surface acquisition、copy 或编码提交失败
-- **THEN** 插件 MUST 只释放自己取得的 COM 引用；若已成功取得 keyed mutex，MUST 执行匹配的释放路径；不得释放借用的 VPL native handle，且后续 destroy SHALL 使用现有安全清理语义
+- **THEN** 插件 MUST 只释放自己取得的 COM 引用；若已成功取得 keyed mutex，MUST 执行匹配的释放路径；不得释放借用的 VPL native handle，仅 ReleaseSync 成功后更新返回 key，超时或锁故障 MUST 清晰失败，且后续 destroy SHALL 使用现有安全清理语义
 
 #### Scenario: Retain SDR and high-bit-depth boundaries
 - **WHEN** 输入为 8-bit SDR 或 10-bit/16-bit、PQ/HLG 内容
