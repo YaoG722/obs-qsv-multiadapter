@@ -1,5 +1,7 @@
 # Proposal
 
+> **2026-12-11 maintainer direction — supersedes earlier forward plans.** P1.1's completed engineering work and diagnostics remain valid; routine closeout/merge is paused pending architecture reassessment. The existing raw-only P1 contract describes the implementation, not the product target. The next decision is a same-adapter GPU texture architecture and credible comparison against working official QSV, then efficient cross-adapter delivery. See [Design](design.md), [AGENTS.md](../../../AGENTS.md) and [Issue #3](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3). This documentation update authorizes architecture study and bounded isolated feasibility probes, not a production rewrite or a new functional spec. Deliberately changed behavior requires a reviewed follow-up Change; do not archive/merge or run new whole-machine tests without maintainer confirmation.
+
 ## Why
 
 P1 established a validated HEVC SDR implementation and a reproducible optimized Windows Release build. Before adding codecs or pixel formats, P1.1 will improve engineering quality where the code and evidence show concrete value, while keeping the accepted P1 behavior contract and avoiding speculative abstraction or costly testing that does not change the decision.

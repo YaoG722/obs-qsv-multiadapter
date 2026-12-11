@@ -18,9 +18,9 @@
 - [x] 2.7 Separate media decoding from live OBS measurements and verify Release, host, recording and replay outputs; report render and encoding lag independently.
 - [x] 2.8 Build and validate an isolated OBS raw-video diagnostic, then compare capture-only and empty raw delivery under full Time Spy. Record workload-aligned FPS, render skips, readback profiler tails, and the resulting investigation priority in research section 07.
 
-## Future decisions outside this iteration
+## Current direction and next decision (2026-12-11)
 
-- The first coordinated Time Spy pilot found both plugin configurations unsuitable for high-load 1440p60 replay on the tested machine. Engineering verification is complete; real-use performance acceptance is outstanding. See [workload-aligned capture-only/raw-only measurements and profiler evidence](../../../docs/research/07-timespy-replay-pilot.md). Ordinary frame staging/map is the first diagnostic target. Real-use encoded-path acceptance and any follow-up whole-machine runs remain maintainer-coordinated.
-- Before adding another codec or pixel format, decide shared and specialized mechanisms from that feature's actual hardware and OBS contracts rather than pre-building a generic framework.
-- Revisit major task-state, resource-ownership, or GPU-transfer architecture only with a bounded expected benefit, risk analysis, and appropriate comparison against the preserved P1 baseline.
-- The 2026-12-11 E/F evidence makes OBS ordinary-frame staging/map a diagnostic priority, while leaving Intel/HAGS historical encoder overload and plugin VPL incremental cost as separate unresolved questions. Preserve the measured baseline and use targeted traces or isolated callback experiments only when needed to decide a bounded change. See research report 07 and [Issue #3](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3).
+The completed items above describe P1.1 engineering work and diagnostics, not actual-use or product architecture acceptance. [Design — current maintainer direction](design.md) and [AGENTS.md](../../../AGENTS.md) supersede the previous raw-first/closeout plan.
+
+- [ ] Reassess the architecture against the product intent; establish the evidence and propose a normal same-adapter texture implementation and comparison baseline, with a coherent path to cross-adapter delivery. Present major tradeoffs and a bounded implementation/validation proposal for maintainer agreement. This is a design decision task only, not authorization to implement a new production path.
+- Preserve [report 07](../../../docs/research/07-timespy-replay-pilot.md), completed functional evidence, and [Issue #3](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3). No routine archive/merge, codec expansion, or repeated full matrix. Follow-up architecture work belongs in the appropriately scoped reviewed Change; do not pre-create a mandatory task matrix.

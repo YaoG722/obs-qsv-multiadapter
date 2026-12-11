@@ -1,5 +1,7 @@
 # 04. 候选路线评估、架构建议与后续验证路线
 
+> **2026-12-11 后续决策：** 本文为早期历史快照。将同卡纹理交给原版 QSV、插件统一普通帧输入、同卡纹理后置到功能扩展的规划已被维护者取代；当前主线是建立同卡纹理基础及对官方 QSV 的可信对照，再解决跨卡交付。旧候选路线评级和 P1/P2/P3/P4 顺序不能当作现在的技术选型或任务授权。见 [AGENTS.md](../../AGENTS.md)、[Issue #3](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3) 与当前 Change。
+
 > **编制日期**：2026-12-10（UTC+8）  
 > **阶段定位**：前期架构探索结论（历史快照）；明确区分 **[实证结论]**、**[工程推论]** 与 **[待验证假设]**。  
 > **规范更新说明**：本文保留早期探索阶段的路线对比与原始假设；其中关于句柄泄漏归因、v1/P1.5 功能范围、持久化设备标识、参数默认值及超时/销毁契约等结论，已由后续补充实验（见 `03-experiments-and-findings.md`）与正式 OpenSpec 设计（[`openspec/changes/archive/2026-12-11-p1-hevc-multiadapter-encoder/`](../../openspec/changes/archive/2026-12-11-p1-hevc-multiadapter-encoder/) 和 `openspec/specs/`）更新并取代，请以正式规范与 `05-p1-verification-report.md` 为准。本文中的早期行数、吞吐和传输测量是历史数据，不构成当前跨版本或真实游戏性能结论。
