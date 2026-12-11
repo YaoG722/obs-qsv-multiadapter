@@ -34,6 +34,23 @@ int g_failures = 0;
 		}                                                                          \
 	} while (0)
 
+// Match the user-value JSON that OBS writes to the encoder settings file.
+void CheckReopenedSelection(obs_data_t *settings, const std::string &expectedKey)
+{
+	obs_data_t *saved = obs_data_create_from_json(obs_data_get_json(settings));
+	TEST_CHECK(saved != nullptr, "Reload encoder settings JSON");
+	if (!saved)
+		return;
+	obs_properties_t *props = obs_get_encoder_properties("obs_qsv_ma_hevc_texture");
+	obs_properties_apply_settings(props, saved);
+	TEST_CHECK(obs_data_has_user_value(saved, "adapter_id") == !expectedKey.empty(),
+		   "Reopening settings changed whether a GPU was selected");
+	TEST_CHECK(expectedKey == obs_data_get_string(saved, "adapter_id"),
+		   "Reopening settings changed the selected GPU");
+	obs_properties_destroy(props);
+	obs_data_release(saved);
+}
+
 struct PacketRecorder {
 	std::mutex mtx;
 	std::vector<int64_t> ptsList;
@@ -274,6 +291,7 @@ int main(int argc, char **argv)
 	obs_properties_apply_settings(earlyProperties, earlySettings);
 	TEST_CHECK(!obs_data_has_user_value(earlySettings, "adapter_id"),
 		   "Properties before video initialization must leave the GPU unselected");
+	CheckReopenedSelection(earlySettings, "");
 	obs_properties_destroy(earlyProperties);
 	obs_data_release(earlySettings);
 	if (!ResetObsVideo(2560, 1440, 60, 1, VIDEO_FORMAT_NV12, VIDEO_CS_709)) {
@@ -298,6 +316,7 @@ int main(int argc, char **argv)
 			  << "\n";
 		TEST_CHECK(matKey && std::strstr(matKey, "pci:8086:e20b:") != nullptr,
 			   "First-run materialized adapter_id should match B580 rendering");
+		CheckReopenedSelection(freshSettings, matKey ? matKey : "");
 		obs_property_t *available = obs_properties_get(props, "adapter_id");
 		std::string crossKey;
 		for (size_t i = 0; i < obs_property_list_item_count(available); ++i) {
@@ -310,6 +329,7 @@ int main(int argc, char **argv)
 		obs_properties_apply_settings(props, freshSettings);
 		TEST_CHECK(crossKey == obs_data_get_string(freshSettings, "adapter_id"),
 			   "Explicit cross-adapter GPU must survive property refresh");
+		CheckReopenedSelection(freshSettings, crossKey);
 		obs_encoder_t *textureEncoder = obs_video_encoder_create("obs_qsv_ma_hevc_texture",
 			"cross_adapter", freshSettings, nullptr);
 		obs_encoder_set_video(textureEncoder, obs_get_video());
@@ -332,6 +352,7 @@ int main(int argc, char **argv)
 		obs_properties_t *props2 = obs_get_encoder_properties("obs_qsv_ma_hevc_texture");
 		obs_properties_apply_settings(props2, badSettings);
 
+		CheckReopenedSelection(badSettings, fakeKey);
 		const char *afterKey = obs_data_get_string(badSettings, "adapter_id");
 		TEST_CHECK(afterKey && std::strcmp(afterKey, fakeKey) == 0,
 			   "Unavailable saved adapter_id must not be overwritten");

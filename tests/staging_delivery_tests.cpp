@@ -111,12 +111,16 @@ void Run(const AdapterInfo &sourceAdapter, const AdapterInfo &target,
 	if (delayed)
 		reader = std::make_unique<StagingReader>(sourceAdapter.luid, width, height);
 	std::vector<EncodedPacket> packets;
-	std::ofstream reference(out / (label + ".nv12"), std::ios::binary);
+	// The input is identical across encoders and delivery paths. Keep one copy per size.
+	const bool writeReference = !delayed && sourceAdapter.luid == target.luid;
+	std::ofstream reference;
+	if (writeReference)
+		reference.open(out / (std::to_string(width) + "x" + std::to_string(height) + ".nv12"), std::ios::binary);
 	// The last extra callback consumes frame 23 and leaves frame 24 in the source slot.
 	const uint32_t callbacks = kFrames + (delayed ? 1 : 0);
 	for (uint32_t i = 0; i < callbacks; ++i) {
 		const auto pixels = Pattern(width, height, i);
-		if (i < kFrames)
+		if (writeReference && i < kFrames)
 			Write(reference, pixels);
 		EncodedPacket *packet = nullptr;
 		bool got = false;
