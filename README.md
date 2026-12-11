@@ -67,6 +67,8 @@ Built OBS 33 plugin package is staged under the selected build directory, for ex
 - [07. Time Spy Replay Pilot & Raw Delivery Diagnostics](docs/research/07-timespy-replay-pilot.md)
 - [08. Same-Adapter Texture Architecture Reassessment](docs/research/08-same-adapter-texture-architecture.md)
 
+- [09. Cross-adapter NV12 delivery and staging probe](docs/research/09-cross-adapter-delivery.md)
+
 ## License & Third-Party Dependency Compatibility
 
 This project is licensed under **GPL-2.0-or-later** ([LICENSE](LICENSE)).
