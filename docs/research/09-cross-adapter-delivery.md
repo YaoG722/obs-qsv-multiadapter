@@ -213,3 +213,31 @@ The collector records UTC OBS counts once per second. On destruction the bridge 
 Both tray preflights saved decodable HEVC replay with four AAC tracks and exited normally. A recorded 541 packets and B recorded 542 in the saved file. B reported 582 callbacks, 581 Map attempts/consumed frames, 575 returned packets, one pending input and six accepted inputs without a returned packet at destruction. Maximum Map was 12 µs and maximum bridge call 3827 µs. A separate dynamic fixed-schedule check matched decoded luma IDs and sampled U/V at every displayed PTS, with one absent replay display slot. An initial official preflight used a missing output directory and opened a modal; the runner now redirects the cloned profile to its newly created run directory before launch. No benchmark results follow from these preflights.
 
 Use the prior result package workload events to align GT1/GT2 with OBS counter deltas, game capture hook coverage, HWiNFO timestamps and replay motion samples. Compare common captured intervals where hook boundaries differ. Analyze scores and sampled FPS alongside both render and output denominators. A/B changes encoder hardware, implementation and transfer path together. A frozen same-adapter control is available if attribution requires another test.
+
+### Full Time Spy paired screen, 2026-12-12
+
+One full default run per condition, official A first. Both used the above configuration, elevated tray OBS, game capture, replay only, HAGS enabled and continuous HWiNFO. Logs confirmed B580 rendering, official texture input for A and explicit UHD 770 D3D11/VPL API 2.15 for B. A reported HEVC Main, ICQ 28, normal latency, 2-second keyframes and two B frames. B requested ICQ 28 and reported negotiated ICQ, TU4, VDENC, AsyncDepth 4, no lookahead, GOP 120 and RefDist 3. Neither process profiler showed the OBS ordinary-frame download path. Recordings and raw sensor/result packages remain in the sandbox. The [analysis script](../../experiments/cross-adapter/analyze_timespy.py) reads the two result packages, UTC OBS samples, local-time sensor CSV, logs and saved media. Invoke with the pair directory and FFmpeg executable.
+
+| Observed | Official B580 | B580 staging → UHD 770 |
+|---|---:|---:|
+| Graphics score | 14587 | 13989 |
+| GT1 / GT2 average FPS | 94.86 / 83.79 | 90.92 / 80.41 |
+| GT1 sampled FPS P10 / median / P90 | 85.71 / 93.14 / 106.06 | 82.52 / 88.67 / 101.45 |
+| GT2 sampled FPS P10 / median / P90 | 62.50 / 89.11 / 102.44 | 60.19 / 85.31 / 97.56 |
+| GT1 render and encode skipped / respective slots | both 0/3424 | both 0/3424 |
+| GT2 render and encode skipped / respective slots | both 0/4325 | both 0/4326 |
+| Whole-process graphics thread P99 / max (ms) | 1.723 / 33.149 | 2.207 / 41.191 |
+| Whole-process GPU encoder frame P99 / max (ms) | 3.296 / 18.320 | 7.318 / 21.534 |
+| B580 median board power GT1 / GT2 (W) | 191.58 / 190.99 | 183.65 / 182.83 |
+| B580 median D3D utilization GT1 / GT2 (%) | 97.5 / 98.7 | 97.2 / 97.5 |
+| UHD median media engine GT1 / GT2 (%) | 0 / 0 | 58.5 / 55.8 |
+
+Graphics score was 4.10% lower in B. Both captured all of GT1. GT2 hook succeeded 7.48 s into A and 10.21 s into B. Over the common captured part of GT2 (10.21–73.08 s), median sampled FPS was 90.48 / 86.96. Counter denominators use the first and last one-second samples inside each workload. Whole-output encoding skips were 1/27683 and 2/21740 respectively. Whole-process profiles include different lengths of idle capture. HWiNFO had 29/36 and 29/37 samples within GT1/GT2 respectively. Median B580 clock was 2900 MHz throughout all four windows. Sensor medians cannot resolve short scheduling stalls or identify the limiting GPU engine.
+
+B completed 21741 callbacks, 21740 Map/consumes and 21734 packet returns. The remaining one staging frame and six accepted frames without returned packets are distinct stop boundaries. Eleven source handles recurred. Over the entire session, Map was at least 1/4/8 ms on 115/56/46 calls, maximum 15.389 ms. Full bridge callbacks exceeded or equaled 8/16 ms 180/89 times, maximum 21.532 ms. No callback reached 33 ms. Source open/validate, acquire and key return reached 15.434/14.723/14.172 ms respectively. Copy submission reached 1.965 ms. Native target upload reached 15.478 ms with 13 calls at least 8 ms. These host intervals include CPU scheduling. No GPU completion trace or experiment isolating Map established the cause of the score difference.
+
+Both outputs saved and exited normally. Full HEVC and four AAC stream decode, DTS monotonicity and per-stream PTS uniqueness passed. A/B saved 27631/21689 video packets over 460.517/361.483 s. Whole-file sizes (138459937/258865296 bytes) include different idle durations. At nominal GT1 +30 s and GT2 +40 s, each three-second window had 180 packets and zero identical adjacent downscaled luma pairs out of 179. Approximate video payload rates in those windows were 3.97/14.83 Mbps for A and 14.53/27.88 Mbps for B. The windows align by replay start log and workload elapsed time, without frame-exact reference matching. The bitrate difference warrants a controlled source/quality comparison; these checks establish neither equal visual quality nor uninterrupted capture across the transitions.
+
+Result package SHA-256 A 722b7b64a3ab2479cc2d60c9ff49433a6f02de184143a4655f7e7c0e366e1369, B 05f219b4430ebc94056441facff00ea5493f51b1be59e3f933d528fe95b51af3.
+
+This pair preserved OBS continuity in the measured graphics windows while reducing game throughput. Historical raw delivery produced extensive render misses, a different observed symptom. Historical same-adapter results are from a separate batch. Keep this binary as the cross-adapter comparison point. A reversed-order pair would test repeatability if needed. For architecture research, prioritize a bounded independent probe of a shared cross-adapter buffer and fence with dynamic NV12, including D3D11 handoff and delivery to the UHD native surface, and compare its synchronization and host traffic. Surface import still needs physical-device compatibility evidence. Deeper staging buffers have no demonstrated benefit for this result.
