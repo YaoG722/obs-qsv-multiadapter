@@ -43,7 +43,9 @@ Preserve the hardware-proven P1 behavior and lifecycle as a baseline, not a proh
 
 ## 4. Documentation & Security Hygiene
 
-- Keep `docs/research/` focused on durable evidence and experiments; keep formal specs/designs/tasks in `openspec/`. Avoid duplicating task lists or detailed spec constants across `AGENTS.md`, OpenSpec, GitHub Issues, and extra markdown trackers.
+- Use the root README for capabilities by release/branch and [docs](docs/README.md) for navigation. Update the architecture or guide when behavior or operating instructions change. OpenSpec owns current contracts, proposed deltas and implementation/verification tasks. PRs carry review and acceptance; Issues hold open questions; commits identify exact artifacts and changes.
+- Record consequential choices in a short ADR with status, evidence, alternatives actually considered, consequences and conditions for revisiting. A proposed ADR requires a maintainer decision before marking it accepted. Preserve an older decision and link its successor when it changes.
+- Put experiments under a research topic. Keep conditions, artifact identity, negative results, reproduction, uncertainties and later corrections together. Preserve original evidence when extracting a guide or ADR; check relative paths and compare the full records on a move. No new global report number is required.
 - Always distinguish **verified facts**, **experimental measurements**, **inferences**, and **unverified hypotheses**.
 - Use **repo-relative links** or **pinned upstream commit URLs** in all committed documents—never commit `file:///` links, personal absolute user paths, tokens, stream keys, unredacted logs, or large binaries (`_refs/`, `_sandbox/`, `build/`, media files).
 
