@@ -2,7 +2,7 @@
 
 ## Decision and evidence
 
-Use independent D3D11 staging as the first **comparison prototype**. A 48-frame end-to-end test demonstrated a working bridge from a B580 keyed NV12 texture to the existing UHD VPL backend. High-load performance, queue policy and OBS output lifecycle remain open. The same-adapter control is the frozen Release build from `75df7f7`. [Same-adapter acceptance and timing boundaries](08-same-adapter-texture-architecture.md)
+B580 → UHD 770 staging is the candidate for the first usable cross-adapter texture implementation. A single-slot delayed schedule has dynamic decode, real-load and short restart evidence. The research DLL is built from an isolated patched export. The top-level production encoder still provides same-adapter texture and the P1 raw entry. The sections below retain the experiments in order, including earlier scheduling recommendations. [Stage review](10-staging-baseline-review.md) · [Same-adapter control](08-same-adapter-texture-architecture.md)
 
 ### Source and ownership
 
@@ -198,7 +198,7 @@ The paced runner's `STAGE_SMART_MOVER=1` approximates the post-save size delay, 
 
 The WebSocket path waits until the saved MP4 becomes stable before issuing stop. That filesystem condition is not the same event as `REPLAY_BUFFER_SAVED`. The Smart Replay Mover script explicitly keys restart scheduling to that frontend event, then waits adaptively before stopping. Its output stop is also a frontend lifecycle transition, not a request to the video encoder to drain arbitrary staged inputs. The same zero-wait immediate restart failed on official QSV and frozen same-adapter controls, so that boundary remains shared OBS behavior for now. A true Smart Replay Mover event reproduction should use a small temporary OBS Lua test script in the Portable profile, observe SAVED/STOPPED/STARTED events, and apply the same size delay and 500 ms restart. Do not copy or alter the daily OBS script for the experiment.
 
-### Current scheduling conclusion and next validation
+### Scheduling conclusion before the Time Spy pair
 
 The simple one-frame delayed schedule is a useful next comparison candidate because one paced run reduced the callback's P99 and maximum relative to immediate synchronous staging and avoided a three-slot FIFO. Its stop tail is explicit and bounded at one source frame. The fixed delay does not protect against a source Map that remains unavailable for a long time; it blocks the OBS GPU encode thread until that resource is readable. The 38-second run's 38.951 ms Map establishes that such a stall occurred once in the tested synthetic workload, even though OBS counters remained clean. Under game load, it could hold the OBS texture queue and needs a real workload control before acceptance.
 
@@ -240,7 +240,7 @@ Both outputs saved and exited normally. Full HEVC and four AAC stream decode, DT
 
 Result package SHA-256 A 722b7b64a3ab2479cc2d60c9ff49433a6f02de184143a4655f7e7c0e366e1369, B 05f219b4430ebc94056441facff00ea5493f51b1be59e3f933d528fe95b51af3.
 
-This pair preserved OBS continuity in the measured graphics windows while reducing game throughput. Historical raw delivery produced extensive render misses, a different observed symptom. Historical same-adapter results are from a separate batch. Keep this binary as the cross-adapter comparison point. A reversed-order pair would test repeatability if needed. For architecture research, prioritize a bounded independent probe of a shared cross-adapter buffer and fence with dynamic NV12, including D3D11 handoff and delivery to the UHD native surface, and compare its synchronization and host traffic. Surface import still needs physical-device compatibility evidence. Deeper staging buffers have no demonstrated benefit for this result.
+This pair preserved OBS continuity in the measured graphics windows while reducing game throughput. Historical raw delivery produced extensive render misses, a different observed symptom. Historical same-adapter results are from a separate batch. Keep this binary as the cross-adapter comparison point. A reversed-order pair would test repeatability if needed. Take the staged route forward for baseline integration. A separate shared-buffer and fence probe can compare synchronization and host traffic once it demonstrates dynamic NV12 through both D3D11 endpoints. Surface import still needs physical-device compatibility evidence. Deeper staging buffers have no demonstrated benefit for this result.
 
 ### Same-input ICQ attribution
 
@@ -304,3 +304,22 @@ ffmpeg -f rawvideo -pixel_format nv12 -video_size 2560x1440 -framerate 60 -i gt1
 | GT1 UHD HEVC | 6daa148210a427b90e67eead84010536c48322151d5cf6a2f47fcfef8d48b014 |
 | GT2 B580 HEVC | f9bf01b7147d09e86e5c875780716f9b9d2f63d534ee98ab42517747caf28bc1 |
 | GT2 UHD HEVC | 5f9e82c654cf8aed26868fa28252be36bb8c6ff532d97cb8b74a66a9c4f59de0 |
+
+## Frontend replay events on the frozen cross-adapter DLL
+
+One Portable OBS 33.0.3 process, HAGS on, synthetic moving NV12 marker, replay only, HEVC ICQ 28, four AAC tracks, 18000 s / 9999 MiB limits. Starting the buffer and requesting two saves used WebSocket. After each actual frontend SAVED the Lua fixture looked up the saved file size and scheduled stop using the v2.21.1 size-dependent delay. Actual STOPPED scheduled restart after 500 ms, then a 2 s timer verified active state. The fixture models the upstream 5 s safety timer and up to three retries. It omits file moves, duplicate-save rules, game detection and other script services. [Fixture](../../experiments/cross-adapter/replay-events.lua) · [Upstream control flow](https://github.com/SlonickLab/Smart-Replay-Mover/blob/c81aa4465d71eb9bf54b97774ac3abad62c05d09/Smart%20Replay%20Mover.lua#L6291-L6510)
+
+| Cycle | Saved bytes | Scheduled delay to stop | STOPPED → start request / STARTED | Video packets / seconds | Each AAC track (s) |
+|---|---:|---:|---:|---:|---:|
+| 1 | 1,405,779 | 2173 ms | 510 / 700 ms | 247 / 4.116667 | 4.096 |
+| 2 | 2,333,157 | 2223 ms | 508 / 708 ms | 358 / 5.966667 | 5.952 |
+
+Both cycles reached verification without safety timeout or retry. Both MP4s passed full stream decode, timestamps, track count and durations. These two files did not undergo a separate frame-marker comparison. At the three final stops, callbacks / prior frames consumed / packets returned were 402/401/395, 521/520/514 and 124/123/117. Each ended with one occupied staging slot and six accepted frames without a returned packet. The unprepared first instance recorded a 453.311 ms first target update, about 513 ms in its callback and OBS encoding skips of 34/402 over the instance. The two later stops had no encoding-skip line. OBS exited normally with zero reported memory leaks. This run supplies event ordering and fresh cold-start evidence. It does not measure gameplay, a near-capacity save, or long-running stability.
+
+To reproduce with the isolated screening DLL and marker generated by the paced trial, run the following from the repository root. The runner writes disposable profiles in the supplied Portable copy. The original run used fixed schedule and three unprepared instances. Raw outputs are in `_sandbox/baseline-review/events-1797012333037086800/` and the dedicated stage Portable log `2026-12-12 02-05-33.txt`. [Runner](../../experiments/cross-adapter/run_replay_events.py)
+
+```powershell
+python -B experiments/cross-adapter/run_replay_events.py _sandbox/stage-portable/obs 'pci:8086:a780:d0001458@0000:00:02.0'
+```
+
+For interpreting the same-input ICQ control, external HEVC results and the effect on replay capacity, see the [rate-control guide](../rate-control.md).

@@ -1,5 +1,7 @@
 # 04. 候选路线评估、架构建议与后续验证路线
 
+> 后续结果见[同卡验收](08-same-adapter-texture-architecture.md)和[跨卡基线复审](10-staging-baseline-review.md)。下文的开发顺序记录当时的判断。
+
 > **2026-12-11 后续决策：** 本文为早期历史快照。将同卡纹理交给原版 QSV、插件统一普通帧输入、同卡纹理后置到功能扩展的规划已被维护者取代；当前主线是建立同卡纹理基础及对官方 QSV 的可信对照，再解决跨卡交付。旧候选路线评级和 P1/P2/P3/P4 顺序不能当作现在的技术选型或任务授权。见 [AGENTS.md](../../AGENTS.md)、[Issue #3](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3) 与当前 Change。
 
 > **编制日期**：2026-12-10（UTC+8）  

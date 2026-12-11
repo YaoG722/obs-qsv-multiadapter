@@ -2,11 +2,17 @@
 
 Standalone **OBS Studio 33+** hardware video encoder plugin for **Windows x64** that enables explicit, reliable Intel Quick Sync Video (QSV) GPU selection in multi-adapter Intel systems (e.g., Intel Arc dGPU rendering games & OBS + Intel UHD iGPU handling video encoding) using the modern **Intel VPL 2.x** API.
 
-> **Project status (2026-12-11)** — P1 raw-frame HEVC SDR remains the verified compatibility baseline. A separate same-adapter NV12 texture encoder has now been integrated and passed isolated Portable OBS recording/replay checks on the OBS-rendered Arc B580. It uses OBS's keyed-mutex handoff and copies into a VPL-owned surface before reusing the existing asynchronous encoder pipeline. In one paired full Time Spy run per encoder, B580 graphics scores were 14789 (official) and 14729 (plugin), with zero OBS render or output skips inside both graphics test windows. The plugin hooked 6.75 seconds into GT2. Report 08 §12 records capture coverage and measurement limits. The maintainer accepted the frozen Release DLL from `75df7f7` as the same-adapter comparison baseline. Cross-adapter transport and final product acceptance remain open. Research is preserved in [PR #2](https://github.com/YaoG722/obs-qsv-multiadapter/pull/2). Review the implementation in [PR #4](https://github.com/YaoG722/obs-qsv-multiadapter/pull/4). See [Issue #3](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3) and [report 08](docs/research/08-same-adapter-texture-architecture.md).
+## Project status · 2026-12-12
+
+| Available today | Evidence and scope |
+|---|---|
+| **On main** | HEVC SDR raw input supports explicit GPU selection. The separate texture encoder supports the OBS render adapter. The maintainer accepted B580 build `75df7f7` after a paired 14789/14729 official/plugin graphics score and zero render/output skips in the graphics-test windows. [Same-adapter acceptance](docs/research/08-same-adapter-texture-architecture.md) |
+| **Research build** | B580 rendering with UHD 770 encoding works through a dedicated source staging texture, one-frame delay and target-native upload. One full paired run scored 14587/13989 (official B580 / cross-adapter UHD), with zero render/output skips in both graphics windows and two decodable four-track replays. Short event-driven restarts succeeded. Cold-start latency and longer replay use still need validation. [Research and reproduction](docs/research/09-cross-adapter-delivery.md) |
+| **Next baseline** | Engineer the measured staging route behind explicit GPU selection, preserve the accepted same-adapter path, and validate failure handling, layout and restart behavior. Alternative transports can proceed independently. [Engineering review](docs/research/10-staging-baseline-review.md) · [Quality, bitrate and replay capacity](docs/rate-control.md) |
 
 ## Design Goals
 
-- **Normal hardware-encoder behavior**: Separate encoder GPU choice from data delivery. The raw HEVC encoder remains available, while the texture HEVC encoder currently accepts same-adapter NV12 input and makes one GPU copy into a VPL-owned encode surface. Cross-adapter texture delivery is not implemented. Compare against the working official QSV baseline, not merely isolated encoding throughput.
+- **Normal hardware-encoder behavior**: Separate encoder GPU choice from data delivery. The raw HEVC encoder remains available, while the texture HEVC encoder currently accepts same-adapter NV12 input and makes one GPU copy into a VPL-owned encode surface. Cross-adapter texture delivery is available in the isolated research build. Compare against the working official QSV baseline, not merely isolated encoding throughput.
 
 - **Independent & Coexisting**: Installed as a standalone OBS 33+ plugin (`obs-qsv-multiadapter`, raw ID `obs_qsv_ma_hevc`, texture ID `obs_qsv_ma_hevc_texture`); coexists cleanly alongside official `obs-qsv11` (including same-process dual concurrent encoding) without modifying `libobs` or maintaining an OBS fork.
 - **Reliable Multi-Adapter Selection**: Enumerates real Intel VPL 2.x hardware implementations via `mfxExtendedDeviceId.DeviceLUID`, cross-joined to DXGI adapters and deduplicated by physical LUID (filtering virtual display duplicates and software adapters). Persists hardware identity via `Vendor:Device:SubSys + PCI BDF` with strict three-tier deterministic resolution, and **never** silently falls back to another GPU model.
@@ -23,7 +29,7 @@ obs-qsv-multiadapter/
 ├── data/locale/            # en-US and zh-CN OBS localization strings
 ├── tests/                  # Standalone unit tests and strict dual-GPU hardware verification matrix
 ├── docs/research/          # Traceable research findings, source audits, and P1 verification report
-├── experiments/vpl-probe/  # Reproducible standalone C++/VPL multi-adapter hardware probes
+├── experiments/            # VPL probes, cross-adapter research patches and reproduction tools
 ├── openspec/               # Formal specifications, designs, tasks, and engineering decisions
 ├── AGENTS.md               # Concise durable engineering rules
 └── LICENSE                 # GNU General Public License v2.0 (SPDX: GPL-2.0-or-later)
@@ -66,8 +72,8 @@ Built OBS 33 plugin package is staged under the selected build directory, for ex
 - [06. P1.1 Architecture Assessment & Performance Baseline Plan](docs/research/06-p1.1-architecture-assessment.md)
 - [07. Time Spy Replay Pilot & Raw Delivery Diagnostics](docs/research/07-timespy-replay-pilot.md)
 - [08. Same-Adapter Texture Architecture Reassessment](docs/research/08-same-adapter-texture-architecture.md)
-
 - [09. Cross-adapter NV12 delivery and staging probe](docs/research/09-cross-adapter-delivery.md)
+- [10. Staging baseline engineering review](docs/research/10-staging-baseline-review.md)
 
 ## License & Third-Party Dependency Compatibility
 
