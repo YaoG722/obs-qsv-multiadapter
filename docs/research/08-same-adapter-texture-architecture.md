@@ -40,7 +40,7 @@ OBS 在只有纹理编码消费者时可轮换复用转换纹理；普通 raw co
 
 ### oneVPL 表面与编码契约
 
-核对基准为 libvpl API 2.17 commit [`ec718e8ede859f16d29c3cdeba3a3025031bc83d`](https://github.com/intel/libvpl/tree/ec718e8ede859f16d29c3cdeba3a3025031bc83d)。项目当前采用 `MFX_IOPATTERN_IN_VIDEO_MEMORY`、`MFXMemory_GetSurfaceForEncode`、`MFXVideoENCODE_EncodeFrameAsync` 及引用计数式表面生命周期。`mfxFrameSurfaceInterface::GetNativeHandle` 和 `GetDeviceHandle` 是 API 2.0 表面接口的一部分，可用于检查视频内存资源及所属设备；返回的 device handle 不额外增加 COM 引用，不能由调用方释放。
+核对基准为 libvpl API 2.17 commit [`ec718e8ede859f16d29c3cdeba3a3025031bc83d`](https://github.com/intel/libvpl/tree/ec718e8ede859f16d29c3cdeba3a3025031bc83d)。项目当前采用 `MFX_IOPATTERN_IN_VIDEO_MEMORY`、`MFXMemory_GetSurfaceForEncode`、`MFXVideoENCODE_EncodeFrameAsync` 及引用计数式表面生命周期。`mfxFrameSurfaceInterface::GetNativeHandle` 和 `GetDeviceHandle` 是 API 2.0 表面接口的一部分，可用于检查视频内存资源及所属设备。两者都原样返回借用 handle，不增加底层 COM 引用；不得对其调用 `Release`，也不得在持有 VPL surface 引用之外使用该资源。该契约与本项目此前发现的 GetHandle 所有权错误具有相同风险形态。
 
 VPL 文档建议通过 surface interface 管理 runtime-owned surface，释放本地表面引用后 runtime 仍可持有异步任务引用。`ImportFrameSurface` 则把应用资源包装为 VPL surface，API 头文件将 D3D11 类型/导入结构放在 `ONEVPL_EXPERIMENTAL` 区域，且文档要求在 import 前完成外部同步。若使用 import 选项，应在运行时确认导入实际采取共享还是复制，不能只因请求了 `IMPORT_SHARED` 就声称零拷贝。
 
