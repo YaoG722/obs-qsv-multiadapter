@@ -1,6 +1,15 @@
 cmake_minimum_required(VERSION 3.24)
 project(obs-qsv-multiadapter VERSION 0.1.0 LANGUAGES C CXX)
 
+# CMake can misdecode MSVC's UTF-8 localized /showIncludes prefix on Chinese
+# Windows locales. Ninja then records zero header dependencies, allowing stale
+# objects to link against changed public class layouts. Restore the UTF-8 prefix
+# used by the compiler so Ninja's MSVC dependency scanner can match it.
+if(MSVC AND CMAKE_GENERATOR STREQUAL "Ninja" AND
+   CMAKE_CXX_CL_SHOWINCLUDES_PREFIX MATCHES "^娉ㄦ剰")
+  set(CMAKE_CL_SHOWINCLUDES_PREFIX "注意: 包含文件:  ")
+endif()
+
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "obs-qsv-multiadapter currently supports Windows x64 only.")
 endif()
