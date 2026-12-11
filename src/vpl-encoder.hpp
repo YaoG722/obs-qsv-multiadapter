@@ -276,7 +276,6 @@ private:
 		std::vector<uint8_t> buffer;
 		mfxBitstream bs{};
 		mfxSyncPoint syncp = nullptr;
-		bool inFlight = false;
 
 		void BindBitstream() noexcept
 		{
@@ -296,7 +295,7 @@ private:
 	bool ExtractHeaders(std::string *errOut);
 	bool AllocateTaskPool(size_t initialSlotBytes, uint32_t poolSize, std::string *errOut);
 
-	bool SyncSlotAndEnqueuePacket(size_t slotIdx, NoProgressBudget &budget, std::string *errOut);
+	bool SyncOldestAndEnqueuePacket(NoProgressBudget &budget, std::string *errOut);
 	bool HandleBusySyncPoint(mfxSyncPoint syncp, NoProgressBudget &budget, std::string *errOut);
 	bool GrowIdleSlotBuffer(TaskSlot &slot, std::string *errOut);
 	bool PopPendingToOutput(EncodedPacket **outPacket, bool *receivedPacket) noexcept;

@@ -582,10 +582,8 @@ void HevcDestroy(void *data)
 			os_end_high_performance(ctx->perfToken);
 			ctx->perfToken = nullptr;
 		}
-		if (ctx->backend) {
-			ctx->backend->Close();
-			ctx->backend.reset();
-		}
+		// VplEncoder's noexcept destructor owns backend teardown through Close().
+		ctx->backend.reset();
 		delete ctx;
 	} catch (const std::exception &e) {
 		LogCallbackException("HevcDestroy", &e);

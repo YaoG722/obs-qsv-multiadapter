@@ -327,15 +327,19 @@ int main(int argc, char **argv)
 {
 	std::filesystem::path dumpDir = "_sandbox/test-out/hw-matrix";
 	bool b580MemSoakOnly = false;
+	bool b580CbrSoakOnly = false;
 	int b580MemSoakCycles = 80;
 	if (argc > 1 && std::string(argv[1]) == "--b580-mem-soak") {
 		b580MemSoakOnly = true;
 		if (argc > 2)
 			b580MemSoakCycles = std::max(20, std::atoi(argv[2]));
+	} else if (argc > 1 && std::string(argv[1]) == "--b580-cbr-soak") {
+		b580CbrSoakOnly = true;
+		b580MemSoakCycles = argc > 2 ? std::max(20, std::atoi(argv[2])) : 50;
 	} else if (argc > 1) {
 		dumpDir = argv[1];
 	}
-	if (!b580MemSoakOnly)
+	if (!b580MemSoakOnly && !b580CbrSoakOnly)
 		std::filesystem::create_directories(dumpDir);
 
 	// ---- Task 2.3: Adapter Discovery Smoke Test ----
@@ -366,30 +370,40 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
-	if (b580MemSoakOnly) {
-		std::cout << "\n=== Focused Arc B580 ICQ NO-DRAIN Extended Memory Soak ("
-			  << b580MemSoakCycles
-			  << " cycles, equal +5s/+15s rest at c5 and end) ===\n";
+	if (b580MemSoakOnly || b580CbrSoakOnly) {
+		std::cout << "\n=== Focused Arc B580 "
+			  << (b580CbrSoakOnly ? "CBR+LookAhead fallback" : "ICQ")
+			  << " NO-DRAIN resource observation (" << b580MemSoakCycles
+			  << " cycles, equal +5s/+15s rest at c5, midpoint, and end) ===\n";
 		EncoderConfig cfg{};
-		cfg.width = 1920;
-		cfg.height = 1080;
+		cfg.width = b580CbrSoakOnly ? 1280 : 1920;
+		cfg.height = b580CbrSoakOnly ? 720 : 1080;
 		cfg.fpsNum = 60;
 		cfg.fpsDen = 1;
-		cfg.rateControl = RateControlMode::ICQ;
+		cfg.rateControl = b580CbrSoakOnly ? RateControlMode::CBR : RateControlMode::ICQ;
+		cfg.targetBitrateKbps = 5000;
 		cfg.icqQuality = 28;
-		cfg.keyintSec = 2;
-		cfg.bframes = 2;
+		cfg.keyintSec = b580CbrSoakOnly ? 0 : 2;
+		cfg.bframes = b580CbrSoakOnly ? 3 : 2;
+		cfg.latency = b580CbrSoakOnly ? LatencyMode::Normal : LatencyMode::Low;
 		cfg.lowPower = LowPowerMode::Auto;
 
 		std::vector<uint8_t> yBuf, uvBuf;
 		FillSyntheticNv12(yBuf, uvBuf, cfg.width, cfg.height, cfg.width, cfg.width, 0);
 
 		ProcessMetrics mWarm0{}, mWarm5{}, mWarm15{};
+		ProcessMetrics mMid0{}, mMid5{}, mMid15{};
 		ProcessMetrics mEnd0{}, mEnd5{}, mEnd15{};
 		for (int c = 1; c <= b580MemSoakCycles; ++c) {
 			VplEncoder enc;
 			HW_CHECK(enc.Init(*b580, cfg, &err),
 				 "B580 mem soak Init failed c" + std::to_string(c) + ": " + err);
+			if (b580CbrSoakOnly && c == 1) {
+				const auto lookAheadDepth = enc.Negotiated().lookAheadDepth;
+				std::cout << "  effective LookAheadDepth=" << lookAheadDepth << '\n';
+				HW_CHECK(lookAheadDepth == 0,
+					 "Expected CBR+LookAhead fallback to driver default on this adapter");
+			}
 			for (uint32_t f = 0; f < 15; ++f) {
 				RawNv12Frame rf{yBuf.data(), cfg.width, uvBuf.data(), cfg.width,
 						static_cast<int64_t>(f)};
@@ -419,6 +433,19 @@ int main(int argc, char **argv)
 					  << " mem=" << mWarm5.privateBytesMB
 					  << "MB | +15s: h=" << mWarm15.handles
 					  << " mem=" << mWarm15.privateBytesMB << "MB\n";
+			} else if (b580CbrSoakOnly && c == b580MemSoakCycles / 2) {
+				Sleep(50);
+				mMid0 = SampleMetrics();
+				Sleep(5000);
+				mMid5 = SampleMetrics();
+				Sleep(10000);
+				mMid15 = SampleMetrics();
+				std::cout << "  [SAMPLE] c" << c << "  | immediate: h=" << mMid0.handles
+					  << " mem=" << mMid0.privateBytesMB
+					  << "MB | +5s: h=" << mMid5.handles
+					  << " mem=" << mMid5.privateBytesMB
+					  << "MB | +15s: h=" << mMid15.handles
+					  << " mem=" << mMid15.privateBytesMB << "MB\n";
 			} else if (c == b580MemSoakCycles) {
 				Sleep(50);
 				mEnd0 = SampleMetrics();
@@ -443,11 +470,27 @@ int main(int argc, char **argv)
 			static_cast<int>(mEnd15.handles) - static_cast<int>(mWarm15.handles);
 		const int mDelta15 = static_cast<int>(mEnd15.privateBytesMB) -
 				     static_cast<int>(mWarm15.privateBytesMB);
-		std::cout << "  [B580 OBSERVATION; resource deltas require interpretation (+15s equal rest, c5 -> c"
-			  << b580MemSoakCycles << ")] handles: " << mWarm15.handles << " -> "
-			  << mEnd15.handles << " (delta=" << hDelta15
-			  << "), privateMB: " << mWarm15.privateBytesMB << " -> "
-			  << mEnd15.privateBytesMB << " (delta=" << mDelta15 << "MB)\n";
+		if (b580CbrSoakOnly) {
+			const int midHandleDelta = static_cast<int>(mMid15.handles) -
+					   static_cast<int>(mWarm15.handles);
+			const int midMemoryDelta = static_cast<int>(mMid15.privateBytesMB) -
+					   static_cast<int>(mWarm15.privateBytesMB);
+			const int endHandleDelta = static_cast<int>(mEnd15.handles) -
+					   static_cast<int>(mMid15.handles);
+			const int endMemoryDelta = static_cast<int>(mEnd15.privateBytesMB) -
+					   static_cast<int>(mMid15.privateBytesMB);
+			std::cout << "  [B580 OBSERVATION; deltas require interpretation, equal +15s rest] "
+				  << "c5->c" << b580MemSoakCycles / 2 << " handles=" << midHandleDelta
+				  << " privateMB=" << midMemoryDelta << ", c" << b580MemSoakCycles / 2
+				  << "->c" << b580MemSoakCycles << " handles=" << endHandleDelta
+				  << " privateMB=" << endMemoryDelta << '\n';
+		} else {
+			std::cout << "  [B580 OBSERVATION; resource deltas require interpretation (+15s equal rest, c5 -> c"
+				  << b580MemSoakCycles << ")] handles: " << mWarm15.handles << " -> "
+				  << mEnd15.handles << " (delta=" << hDelta15
+				  << "), privateMB: " << mWarm15.privateBytesMB << " -> "
+				  << mEnd15.privateBytesMB << " (delta=" << mDelta15 << "MB)\n";
+		}
 		VplRuntime::Instance().Shutdown();
 		return g_failures == 0 ? 0 : 1;
 	}

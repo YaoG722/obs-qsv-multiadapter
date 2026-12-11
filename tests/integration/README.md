@@ -4,7 +4,9 @@ Reproducible local verification harnesses for `obs-qsv-multiadapter` on Windows 
 
 ## Prerequisites
 
-1. Build targets via root `CMakeLists.txt` into `_sandbox/build/`:
+1. Build targets via root `CMakeLists.txt` into `_sandbox/build-release/` using the `windows-release` preset. Run configure/build from an x64 Visual Studio Developer shell:
+   - `cmake --preset windows-release`
+   - `cmake --build --preset windows-release`
    - `obs-qsv-multiadapter.dll` (+ `data/locale/*.ini`)
    - `qsv_ma_unit_tests.exe`
    - `qsv_ma_hw_tests.exe`
@@ -12,24 +14,26 @@ Reproducible local verification harnesses for `obs-qsv-multiadapter` on Windows 
    - `qsv_ma_obs_host_test.exe` (real `libobs` 33.0.3 host integration & pure `libobs` attribution harness)
 2. Extract official `OBS-Studio-33.0.3-Windows-x64.zip` into:
    - `_sandbox/obs-clean/` (pristine official OBS, `portable_mode.txt`, **no** `obs-qsv-multiadapter.dll` or third-party plugins)
-   - `_sandbox/obs-portable/` (copy with `_sandbox/build/package/obs-qsv-multiadapter/` deployed under `_sandbox/obs-portable/plugins/obs-qsv-multiadapter/`)
+   - `_sandbox/obs-portable/` (copy with `_sandbox/build-release/package/obs-qsv-multiadapter/` deployed under `_sandbox/obs-portable/plugins/obs-qsv-multiadapter/`)
 3. Place portable `ffmpeg.exe` and `ffprobe.exe` in `_sandbox/tools/ffmpeg/`.
 
 ## Running Verification Suites
 
 ### 1. Standalone Unit Tests (no GPU required)
 ```powershell
-.\_sandbox\build\qsv_ma_unit_tests.exe
+ctest --preset windows-release
 ```
 Exit code `0` = PASS. Covers persistent key parsing, NV12 dimension validation & non-16-aligned crop-edge padding, 3-tier adapter resolution, LUID deduplication without capability OR-merging, non-integer/divisor 90 kHz timestamps, buffer growth, per-NAL AUD-safe IDR header injection, no-progress budget, and deterministic async/Close state-machine paths (`BUSY` known/unknown `syncp`, `MORE_DATA`, `IN_EXECUTION`, `NOT_ENOUGH_BUFFER`, null `syncp` / zero-length rejection, immediate abort of `Close()` flush after sync fatal, and `MarkFatalFromCallback` fast teardown).
 
 ### 2. Dual-GPU Backend Hardware Matrix + Extended B580 Memory Soak
 ```powershell
-.\_sandbox\build\qsv_ma_hw_tests.exe _sandbox\test-out\hw-matrix
-.\_sandbox\build\qsv_ma_hw_tests.exe --b580-mem-soak 80
+.\_sandbox\build-release\qsv_ma_hw_tests.exe _sandbox\test-out\hw-matrix
+.\_sandbox\build-release\qsv_ma_hw_tests.exe --b580-mem-soak 80
+.\_sandbox\build-release\qsv_ma_hw_tests.exe --b580-cbr-soak 50
 ```
 - Default mode covers physical dual-GPU discovery, 25-cycle real-frame `WITH-DRAIN` and `NO-DRAIN` (OBS destroy path) soaks on both UHD 770 and Arc B580 (including CBR+LA fallback), 20-cycle partial-Init cleanup, all 4 RCs, `LowPower=Auto/On/Off`, `bframes=0/2/3`, `latency=ultra-low/low/normal`, `59.94 fps` + `1600x900`, 3+ GOP `repeat_headers` + standalone 2nd/3rd IDR tails, and simulated fatal fast teardown + restart. Independently software-decode every dumped `.h265` with `ffmpeg -v error -xerror -f hevc -i <file> -f null -`.
 - `--b580-mem-soak 80` runs a dedicated standalone 80-cycle Arc B580 ICQ `NO-DRAIN` soak with equal `+5s`/`+15s` idle rest at warmup (`c5`) and end (`c80`) plus intermediate samples every 10 cycles. A successful exit confirms encoding, teardown and sampling completed. The reported resource deltas are observations requiring interpretation.
+- `--b580-cbr-soak 50` reproduces the 1280x720 at 60 fps CBR+LookAhead fallback case in a 50-cycle Arc B580 `NO-DRAIN` run. It asserts the negotiated `LookAheadDepth` is zero, samples process handles/private bytes immediately and after equal idle rests at `c5`, `c25`, and `c50`, and reports interval deltas. A successful exit confirms encoding, teardown, the expected fallback and sampling completed. Resource deltas remain observations, not leak thresholds.
 
 ### 3. Real `libobs` 33.0.3 Host Coexistence & Pure `libobs` Attribution
 Run from `_sandbox/obs-portable/bin/64bit/` (or `_sandbox/obs-clean/bin/64bit/` for pure `libobs`, copying `qsv_ma_obs_host_test.exe` temporarily next to `obs.dll` and deleting the copy afterward):
@@ -61,7 +65,7 @@ python tests\integration\run_portable_obs_suite.py --mode clean-manual-gui --cyc
 
 ### Independent-review regressions
 
-Run `python -B -O tests/integration/test_portable_verifier.py` for the combined HTTP/Hello read, optimization-safe checks and fourth-audio-track negative fixtures. The E2E runner validates packet timestamps on every expected track, decodes every track and compares each audio duration to video.
+The Python verifier unit tests are registered with CTest when a Python 3 interpreter is available. CTest runs them with `-B -O`, covering a WebSocket HTTP-upgrade/Hello frame received in one read, optimization-safe acceptance gates, and malformed fourth-audio-track fixtures. The E2E runner validates packet timestamps on every expected track, decodes every track, and compares each audio duration to video. To run the verifier test alone, use `ctest --preset windows-release -R portable_verifier_unit_tests`.
 
 To repeat the first-selection GUI check, start a fresh sandbox Portable advanced-output profile with x264 recording and no saved adapter key. In Settings → Output → Recording select the multi-adapter HEVC encoder, leave the GPU preselection untouched and save the output settings. Inspect the profile’s `recordEncoder.json`, restart the same profile, record, and compare the saved PCI key with the binding log. Closing OBS while recording is active shows OBS's native active-output confirmation dialog. Confirm it to exercise normal output finalization and shutdown.
 

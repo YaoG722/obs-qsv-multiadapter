@@ -123,7 +123,7 @@ void ObsLogHandler(int level, const char *msg, va_list args, void * /*param*/)
 {
 	char buf[2048]{};
 	vsnprintf(buf, sizeof(buf), msg, args);
-	if (std::strstr(buf, "obs-qsv-ma") || level <= LOG_WARNING) {
+	if (std::strstr(buf, "obs-qsv-ma") || level <= LOG_INFO) {
 		std::cout << "  [OBS:" << level << "] " << buf << "\n";
 	}
 }
@@ -145,7 +145,10 @@ bool ResetObsVideo(uint32_t w, uint32_t h, uint32_t fpsNum, uint32_t fpsDen,
 	ovi.colorspace = cs;
 	ovi.range = VIDEO_RANGE_PARTIAL;
 	ovi.scale_type = OBS_SCALE_BICUBIC;
-	return obs_reset_video(&ovi) == OBS_VIDEO_SUCCESS;
+	const int rc = obs_reset_video(&ovi);
+	if (rc != OBS_VIDEO_SUCCESS)
+		std::cerr << "obs_reset_video(" << w << "x" << h << ") returned " << rc << "\n";
+	return rc == OBS_VIDEO_SUCCESS;
 }
 
 bool LoadModuleDirect(const char *binPath, const char *dataPath)
@@ -162,9 +165,14 @@ bool LoadModuleDirect(const char *binPath, const char *dataPath)
 int RunPureLibobsAttribution(int cycles)
 {
 	std::cout << "=== Pure libobs Upstream Handle Attribution (obs-x264 + obs-ffmpeg ONLY, ZERO obs-websocket, ZERO our plugin) ===\n";
-	TEST_CHECK(obs_startup("en-US", nullptr, nullptr), "obs_startup failed");
-	TEST_CHECK(ResetObsVideo(1920, 1080, 60, 1, VIDEO_FORMAT_NV12, VIDEO_CS_709),
-		   "obs_reset_video 1080p60 failed");
+	if (!obs_startup("en-US", nullptr, nullptr)) {
+		std::cerr << "obs_startup failed\n";
+		return 1;
+	}
+	if (!ResetObsVideo(1920, 1080, 60, 1, VIDEO_FORMAT_NV12, VIDEO_CS_709)) {
+		obs_shutdown();
+		return 1;
+	}
 	struct obs_audio_info oai{};
 	oai.samples_per_sec = 48000;
 	oai.speakers = SPEAKERS_STEREO;
@@ -241,9 +249,14 @@ int main(int argc, char **argv)
 		return RunPureLibobsAttribution(cycles);
 	}
 
-	TEST_CHECK(obs_startup("zh-CN", nullptr, nullptr), "obs_startup failed");
-	TEST_CHECK(ResetObsVideo(2560, 1440, 60, 1, VIDEO_FORMAT_NV12, VIDEO_CS_709),
-		   "obs_reset_video 1440p60 NV12 failed");
+	if (!obs_startup("zh-CN", nullptr, nullptr)) {
+		std::cerr << "obs_startup failed\n";
+		return 1;
+	}
+	if (!ResetObsVideo(2560, 1440, 60, 1, VIDEO_FORMAT_NV12, VIDEO_CS_709)) {
+		obs_shutdown();
+		return 1;
+	}
 
 	RegisterTestSinkOutput();
 

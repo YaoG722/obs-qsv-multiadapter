@@ -791,7 +791,6 @@ def main():
         r = ws.call("StopRecord")
         rec_p = Path(r.get("outputPath") or wait_new_mp4(out, bf, 20.0))
         time.sleep(0.5)
-        verify_mp4(args.ffmpeg, args.ffprobe, rec_p, 4, "E2E_HybridMP4_Recording")
 
         bf = set(out.glob("*.mp4"))
         ws.call("StartReplayBuffer")
@@ -799,7 +798,6 @@ def main():
         time.sleep(4.0)
         ws.call("SaveReplayBuffer")
         rb1 = wait_new_mp4(out, bf, 20.0)
-        verify_mp4(args.ffmpeg, args.ffprobe, rb1, 4, "E2E_ReplayBuffer_Standalone")
 
         bf = set(out.glob("*.mp4"))
         ws.call("StartRecord")
@@ -813,8 +811,6 @@ def main():
         rb2 = wait_new_mp4(out, bf2, 20.0)
         ws.call("StopReplayBuffer")
         wait_rb_state(ws, False, 30.0)
-        verify_mp4(args.ffmpeg, args.ffprobe, rec2, 4, "E2E_Shared_Recording")
-        verify_mp4(args.ffmpeg, args.ffprobe, rb2, 4, "E2E_Shared_ReplayAfterRecStop")
 
         st0 = ws.call("GetStats")
         bf = set(out.glob("*.mp4"))
@@ -824,7 +820,6 @@ def main():
         time.sleep(0.5)
         st1 = ws.call("GetStats")
         rec3 = Path(r3.get("outputPath") or wait_new_mp4(out, bf, 20.0))
-        verify_mp4(args.ffmpeg, args.ffprobe, rec3, 4, "E2E_Sustained15s_1440p60")
         # libobs resets the output counters when the first video consumer connects.
         # This recording starts with all previous outputs stopped.
         enc_skip = st1["outputSkippedFrames"]
@@ -839,6 +834,12 @@ def main():
         rc = close_obs_gracefully(proc)
         disable_ws_config(args.obs_portable)
     require(rc == 0, f"OBS exit code {rc} != 0")
+    # Decode saved media after OBS exits to keep FFmpeg out of the measured workload.
+    verify_mp4(args.ffmpeg, args.ffprobe, rec_p, 4, "E2E_HybridMP4_Recording")
+    verify_mp4(args.ffmpeg, args.ffprobe, rb1, 4, "E2E_ReplayBuffer_Standalone")
+    verify_mp4(args.ffmpeg, args.ffprobe, rec2, 4, "E2E_Shared_Recording")
+    verify_mp4(args.ffmpeg, args.ffprobe, rb2, 4, "E2E_Shared_ReplayAfterRecStop")
+    verify_mp4(args.ffmpeg, args.ffprobe, rec3, 4, "E2E_Sustained15s_1440p60")
     print("[PASS] Portable OBS 33.0.3 E2E PASSED!")
 
 
