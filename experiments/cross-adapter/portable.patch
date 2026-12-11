@@ -1,0 +1,62 @@
+diff --git a/src/obs-hevc-encoder.cpp b/src/obs-hevc-encoder.cpp
+index 4d884eb..ba96450 100644
+--- a/src/obs-hevc-encoder.cpp
++++ b/src/obs-hevc-encoder.cpp
+@@ -7,6 +7,7 @@
+ 
+ #include "vpl-encoder.hpp"
+ #include "vpl-runtime.hpp"
++#include "staging-trial.hpp"
+ 
+ #include <cstring>
+ #include <algorithm>
+@@ -194,6 +195,7 @@ struct ObsHevcContext {
+ 	obs_encoder_t *obsEncoder = nullptr;
+ 	os_performance_token_t *perfToken = nullptr;
+ 	std::unique_ptr<VplEncoder> backend;
++	std::unique_ptr<StagingTrial> trial;
+ 	bool textureInput = false;
+ };
+ 
+@@ -518,9 +520,9 @@ void *HevcCreateImpl(obs_data_t *settings, obs_encoder_t *encoder, bool textureI
+ 				blog(LOG_WARNING, "%s %s", kLogPrefix, resolved.warning.c_str());
+ 			}
+ 			selectedAdapter = resolved.selected;
+-			if (textureInput && selectedAdapter.luid != *renderLuid) {
++			if (textureInput && selectedAdapter.luid == *renderLuid) {
+ 				const std::string msg =
+-					"Texture input requires the selected encoder adapter to match the OBS render adapter LUID";
++					"Texture input requires the selected encoder adapter to differ from the OBS render adapter LUID";
+ 				obs_encoder_set_last_error(encoder, msg.c_str());
+ 				return nullptr;
+ 			}
+@@ -606,6 +608,11 @@ void *HevcCreateImpl(obs_data_t *settings, obs_encoder_t *encoder, bool textureI
+ 		auto ctx = std::make_unique<ObsHevcContext>();
+ 		ctx->obsEncoder = encoder;
+ 		ctx->textureInput = textureInput;
++        if (textureInput) {
++            if (!obs_data_has_user_value(settings, kAdapterKey) || selectedAdapter.luid == *renderLuid)
++                throw std::runtime_error("explicit cross-adapter selection required");
++            ctx->trial = std::make_unique<StagingTrial>(*renderLuid,cfg.width,cfg.height);
++        }
+ 		ctx->backend = std::make_unique<VplEncoder>(logger);
+ 
+ 		std::string initErr;
+@@ -775,7 +782,7 @@ bool HevcEncodeTexture(void *data, struct encoder_texture *texture, int64_t pts,
+ 		EncodedPacket *outPkt = nullptr;
+ 		bool gotPkt = false;
+ 		std::string encErr;
+-		if (!ctx->backend->EncodeTexture(input, &outPkt, &gotPkt, &encErr)) {
++		if (!ctx->trial->encode(*ctx->backend, input, &outPkt, &gotPkt, encErr)) {
+ 			const std::string uiErr = FormatLocalizedMessage("Error.EncodeFailed", encErr);
+ 			obs_encoder_set_last_error(ctx->obsEncoder, uiErr.c_str());
+ 			*received_packet = false;
+@@ -843,7 +850,7 @@ void RegisterHevcEncoder()
+ 	obs_register_encoder(&info);
+ 
+ 	info = {};
+-	info.id = "obs_qsv_ma_hevc_texture";
++	info.id = "obs_qsv_ma_stage_trial";
+ 	info.type = OBS_ENCODER_VIDEO;
+ 	info.codec = "hevc";
+ 	info.get_name = HevcTextureGetName;

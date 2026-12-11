@@ -1,0 +1,45 @@
+"""Compare decoded marker sequences with delivered packet PTS in display order."""
+import json, math, statistics, subprocess, sys
+from fractions import Fraction
+from pathlib import Path
+
+out=Path(sys.argv[1])
+groups=[]
+for line in (out/"trace.txt").read_text().splitlines():
+    if line.startswith("session"):
+        _, count, tail=line.split()
+        groups.append((int(count),int(tail),[]))
+    else:
+        groups[-1][2].append(list(map(int,line.split())))
+sequences=[]
+for count,tail,rows in groups:
+    consumed=[r for r in rows if r[7]>=0]
+    if len(rows)!=count or [r[7] for r in consumed]!=[r[0] for r in rows[:count-tail]]:
+        raise ValueError("FIFO mismatch")
+    markers={r[7]:r[9] for r in consumed}
+    pts=sorted(r[8] for r in rows if r[8]>=0)
+    if len(set(pts))!=len(pts): raise ValueError("duplicate packet timestamp")
+    sequences.append({p:markers[p] for p in pts})
+    print("calls/tail/packets/max depth",count,tail,len(pts),max(r[6] for r in rows))
+    print("consecutive repeated input marker",sum(a[9]==b[9] for a,b in zip(consumed,consumed[1:])))
+    print("first target us",consumed[0][5],consumed[0][10:])
+    for column in [2,3,4,5,10,11,12,13,14]:
+        values=sorted(r[column] for r in consumed if r[7]>=60)
+        print(column,statistics.median(values), values[math.ceil(len(values)*.99)-1],max(values))
+    print("distinct handles",len(set(r[1] for r in rows)))
+for path in sorted(out.glob("*.mp4")):
+    # Samples at the centre of each uniform bit region.
+    data=subprocess.check_output([sys.argv[2],"-v","error","-xerror","-i",str(path),"-an",
+        "-vf","scale=10:2:flags=neighbor,format=gray","-fps_mode","passthrough","-f","rawvideo","-"])
+    if len(data)%20: raise ValueError("short image")
+    decoded=[sum((v>128)<<bit for bit,v in enumerate(data[i:i+10])) for i in range(0,len(data),20)]
+    probe=Path(sys.argv[2]).with_name("ffprobe.exe")
+    info=json.loads(subprocess.check_output([str(probe),"-v","error","-select_streams","v",
+        "-show_frames","-show_streams","-show_entries","stream=time_base:frame=pts","-of","json",str(path)]))
+    ticks=[int(f["pts"])*Fraction(info["streams"][0]["time_base"])*60 for f in info["frames"]]
+    if len(ticks)!=len(decoded) or any(t.denominator!=1 for t in ticks):
+        raise ValueError("invalid display timing")
+    matches=[(session,offset) for session,seq in enumerate(sequences) for offset in seq
+             if all(seq.get(offset+t-ticks[0])==m for t,m in zip(ticks,decoded))]
+    if not decoded or not matches: raise ValueError(f"display PTS/content mismatch: {path.name}")
+    print(path.name,len(decoded),"match",matches,"missing display slots",int(ticks[-1]-ticks[0]+1)-len(ticks))
