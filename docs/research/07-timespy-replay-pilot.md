@@ -55,4 +55,33 @@ ffprobe 核对官方托盘/C/D 三份回放均为视频加四轨音频，视频�
 
 **已实测的短合成场景。** 从预演 official 副本另建隔离 Portable 33.0.3，两次独立进程使用 PilotB、P1Auto 的 TestColor、窗口隐藏至托盘。WebSocket 查到同一活动场景、源 active/showing、四项输出均关闭；D3D11 日志确认 HAGS enabled。五秒 WebSocket 窗内两组 renderTotal 增量均 300、renderSkipped 均 0；E/F 的 outputTotal 增量分别 0/300，outputSkipped 均 0。整次模块活动区间 E 为 317 个时隙、0 回调，F 为 316 个时隙、315 回调、0 个无效交付；两者在注销阶段 obs_video_active 均为假。F 的进程 profiler 出现 stage_output_texture / download_frame，P99 分别 0.014 / 0.007 ms，E 无对应项。两次均正常退出。这只验证开关有效及色源条件；正式轮必须另外核实成功 hook 到 Time Spy、源持续 active/showing。原始日志在本机 `_sandbox/raw-pair/portable/config/obs-studio/logs/` 下的 16-42-38 和 16-42-49，profiler 同名。复现使用 OBS 33.0.3 的 libobs 和 frontend/api 头文件，以 MSVC x64 /O2 /LD 编译实验 cpp，链接匹配版本的 obs.lib 和 obs-frontend-api 导入库。部署于副本 plugins/raw-delivery/raw-delivery.dll；标准启动参数 --portable --multi --minimize-to-tray，通过子进程环境选择 E/F。历史测试安装不作修改。
 
-**待确认的最小正式负载。** 建议各跑一次既有完整 Time Spy（默认相同设置，GT1/GT2 为主要区间）。E→F，每轮用独立管理员 Portable 进程和同一 TimeSpy 游戏捕获场景；HWiNFO 可连续记录。每次只需在操作方确认就绪后启动一次并告知完成。采集与历史相同的成绩包、逐秒 stats、源/输出状态、结束日志和退出 profiler；实测时为本轮 PID 核对探针 DLL 路径及哈希。无回放文件是预期现象。按成绩包 workload 事件比较 GT1/GT2 FPS 与 renderSkipped/renderTotal；以 raw 回调、源状态、D3D12 捕获成功日志及 profiler 确认路径。关闭 OBS 时只操作本轮 PID。若 E 已严重退化，先核查场景、捕获或背景负载，避免错误归因；若 E 正常且 F 单独重现接近历史 C/D 的游戏吞吐损失和约 40–60% 的图形段渲染失约，优先量测普通帧输出/传输。若 F 两项均接近 E，优先在插件运行时分段计时 GetSurface/Map/copy/Unmap/Submit/Sync 和缓存追赶。若只重现一项或部分退化，分别归因并保留 raw 与编码并发竞争的假设；接近运行间波动才追加反序配对。一次 E/F 能检验纯 raw 的充分性，无法证明它在真实编码并发时的成本，也无法单独解释 C 的输出背压。等待维护者确认正式负载。
+
+## 正式 E/F 配对（2026-12-11）
+
+按复审建议，实际测试用纯捕获 E 对纯 raw F，而不是纹理编码加 raw。两轮均为完整 Time Spy、管理员 Portable OBS、同一 TimeSpy 场景/游戏捕获配置、隐藏到托盘；录像、回放、直播、虚拟摄像头关闭。HWiNFO 从 16:47 连续记录。E 的 OBS PID 23728、F 的 PID 28916，均由各自新启动器收尾；F profiler 和 E profiler 均在正常退出时写入。运行中的模块路径由 Get-Process.Modules 按 PID 核验为隔离 Portable 的 raw-delivery.dll，两轮 SHA-256 均为 5CFD915A22ECEB8F0E6CA6CA9FDEF12C8696D6F1FEC39C29CC9557CF5F5D8DCC。游戏捕获日志确认两轮均成功建立 D3D12 shared texture capture；GT2 开始后约 8 秒才再次成功 hook，但该段其余时间有成功记录。该边缘缺口应保留在解释中。
+
+3DMark 成绩原件已复制到 E/F 子目录。E SHA-256 7407A5243721BCB9F730E10631CA76180BEF4DCD4254693A25590C7200693408；F SHA-256 4DAC52EA2D936D9093B7D67A86F91C07AFD07A69C96A0BB075438EE5AD298FC3。成绩、窗口统计如下。FPS 分布以 3DMark workload UTC 事件确定的有效区间及 RawMonitoringData 时间点计算，约每 40 ms 一点；OBS 窗口为同区间首末 WebSocket 样本差。GPU 分数和相对变化比整轮综合分更适合此图形工作负载。
+
+|条件 / workload|3DMark 图形 FPS 均值|时间序列 P10 / P50 / P90|OBS 渲染跳帧 / 时隙|OBS 输出跳帧 / 时隙|
+|---|---:|---:|---:|---:|
+|E 仅捕获 GT1|96.06|86.54 / 94.34 / 108.37|0 / 3484|0 / 0|
+|E 仅捕获 GT2|84.60|63.41 / 90.05 / 102.94|0 / 4328|0 / 0|
+|F 空 raw GT1|92.06|82.93 / 89.55 / 103.45|1584 / 3424（46.3%）|0 / 3425|
+|F 空 raw GT2|81.07|60.47 / 86.12 / 98.59|2573 / 4323（59.5%）|0 / 4324|
+
+E 总分 14877、图形 14747、CPU 15665，紧邻此前官方托盘组 14823 / 14718 / 15453。捕获-only 没有出现明显增量损失。F 总分 14270、图形 14133、CPU 15101。相对 E，图形分低 4.16%，总分低 4.08%；GT1/GT2 平均 FPS 低 4.16% / 4.17%，时间序列中位数低 5.08% / 4.37%。纯 raw 在没有任何编码器时重现图形吞吐下降及大量 OBS 渲染错过。已足以改变排查优先级，无需为确认“raw 路径能够产生严重影响”重复完整矩阵。CPU 子分也低 3.60%（15665→15101），单轮配对且测试总分受其他变量影响，不能据此断言 raw 回调的 CPU 成本；这应作为观察记录而非归因。
+
+回读 profiler 为这个差异提供了阶段证据。E 退出时 profiler 的 obs_graphics_thread P99 1.322 ms，未注册普通帧回调，无 download_frame 项。F 的 obs_graphics_thread P99 51.549 ms、最大 77.385 ms，仅 78.05% 执行低于 16.667 ms；gs_context P99 50.554 ms。其子阶段 render_video P99 0.161 ms、render_convert_texture 0.062 ms、stage_output_texture 0.015 ms、gs_flush 0.735 ms，而 download_frame P99 50.487 ms、最大 76.609 ms。OBS 33.0.3 的 download_frame 对前一张 staging surface 调用 gs_stagesurface_map。于是长尾集中在已拷贝 staging surface 的 map/交付阶段，符合等待 GPU staging 结果的解释；profiler 本身没有拆出等待具体发生在驱动、GPU 队列还是 map 实现，故根因是强证据支持的定位而非已证明的底层单一原因。F 视频线程 P99 0.007 ms，最终 raw 回调 19727 次、无效帧 0、渲染累计 19728/错过 4199，注销后 video inactive。空 callback 处理速度、OBS 视频缓存消费并非当前显著瓶颈。
+
+两轮图形 workload 的 HWiNFO 每轮约 29–38 个有效点。B580 D3D 引擎瞬时使用率中位 97.6%/98.0%（E）与 97.8%/97.7%（F），核心时钟均为 2900 MHz；板功耗中位 E 140.6/140.2 W，F 137.3/136.4 W。性能下降、功率、温度及软件/硬件限制旗标均未触发。B580 D3D 引擎已高度繁忙，F 并没有以提高频率或功耗表现为更高工作量，复制引擎中位仅 0.9%/0.6%。因此不能把损失简单归为显卡降频或 copy 引擎吞吐饱和；在繁忙 GPU 上等待 staging 同步仍是合理机制。HWiNFO 约两秒一次采样，只反映整机/引擎指标。PresentMon 列并未按 PID 导出，3DMark 的成绩包 FPS 序列是游戏性能主证据。CPU busy 平均约 10.6–11.4 ms、GPU busy 约 11.2–11.6 ms、GPU wait 约 0 ms，均为低频聚合量，无法排除短时驱动/调度等待。
+
+### 阶段性工程判断
+
+纯 raw 已在游戏图形段产生与插件试验同类的约 4% 吞吐损失和 46–60% 渲染失约，且普通编码器没有启动。因此普通帧交付机制这一整段工作足以造成当前症状，应先研究 OBS stage/map/readback 在繁忙渲染 GPU 上的长尾与其调用线程语义。插件 VPL 后端不是该症状的必要条件。F 输出跳帧为零不代表已交付视频质量，因为这是空消费者。与此同时，本试验不说明实际录制中 raw 与纹理消费者并存的交互，也不能量化 VPL 对游戏性能的额外边际成本。历史 C 同卡 B580 的输出队列积压仍是独立的第二个问题；需在输入路径改善后，再用 VPL 分段计时解释。当前证据足以确定研究顺序，不能单独批准纹理共享、换图形 API 或移除 OBS 普通帧路径等架构方案。
+
+### 原始数据与遗留项
+
+- 本轮 Portable、stats、OBS 日志和 profiler 均在 _sandbox/raw-pair/portable/、E-20261211-164732/、F-20261211-165924/。E/F 成绩包分别在对应目录，HWiNFO 连续 CSV 为 _sandbox/raw-pair/EF-hwinfo.csv。
+- 原始成绩包包含系统信息，仅留在隔离目录；提交文档只记录必要的脱敏指标、hash 和测试条件。
+- HWiNFO 记录文件仍由 HWiNFO 占用并继续更新，停止记录后才得到最终文件大小。OBS PID 23728 与 28916 已各自正常退出。不要根据进程名终止其他实例。
+- 当前建议优先围绕 OBS 普通帧 stage/map/readback 做小范围源码定位与最小可行实验，再决定是否需要有界优化及回归。真实编码下的交互成本、最终解决策略仍待验证。相关长期数据通路权衡见 [Issue #3](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3)。

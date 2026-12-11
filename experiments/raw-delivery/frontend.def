@@ -1,0 +1,4 @@
+LIBRARY obs-frontend-api
+EXPORTS
+obs_frontend_add_event_callback
+obs_frontend_remove_event_callback

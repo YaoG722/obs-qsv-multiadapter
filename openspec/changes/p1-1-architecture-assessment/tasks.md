@@ -16,9 +16,10 @@
 
 - [x] 2.6 Measure mapped NV12 row/plane copies on both adapters, check OBS readback and packet delivery, and record the production-path decision in research section 11.
 - [x] 2.7 Separate media decoding from live OBS measurements and verify Release, host, recording and replay outputs; report render and encoding lag independently.
+- [x] 2.8 Build and validate an isolated OBS raw-video diagnostic, then compare capture-only and empty raw delivery under full Time Spy. Record workload-aligned FPS, render skips, readback profiler tails, and the resulting investigation priority in research section 07.
 
 ## Future decisions outside this iteration
 
-- The first coordinated Time Spy pilot found both plugin configurations unsuitable for high-load 1440p60 replay on the tested machine. Engineering verification is complete; real-use performance acceptance is outstanding. See [stage measurements and synthetic verification of capture-only versus raw-only](../../../docs/research/07-timespy-replay-pilot.md). Agree on any further whole-machine runs with the maintainer.
+- The first coordinated Time Spy pilot found both plugin configurations unsuitable for high-load 1440p60 replay on the tested machine. Engineering verification is complete; real-use performance acceptance is outstanding. See [workload-aligned capture-only/raw-only measurements and profiler evidence](../../../docs/research/07-timespy-replay-pilot.md). Ordinary frame staging/map is the first diagnostic target. Real-use encoded-path acceptance and any follow-up whole-machine runs remain maintainer-coordinated.
 - Before adding another codec or pixel format, decide shared and specialized mechanisms from that feature's actual hardware and OBS contracts rather than pre-building a generic framework.
 - Revisit major task-state, resource-ownership, or GPU-transfer architecture only with a bounded expected benefit, risk analysis, and appropriate comparison against the preserved P1 baseline.
