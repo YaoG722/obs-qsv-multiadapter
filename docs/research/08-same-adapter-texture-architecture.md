@@ -6,11 +6,11 @@
 
 项目需要同时回答两个相互独立的问题：用户选择哪块 Intel GPU 编码，以及 OBS 如何把帧交给该 GPU。现有 P1 证明了通过 oneVPL `DeviceLUID` 精确选择 B580 或 UHD 770，并在两者上编码 HEVC 的可行性；它只实现普通帧输入，不能证明 raw-only 是合理的产品数据通路。
 
-同卡基线应采用 OBS 33 的 GPU 编码纹理入口。最有价值且复杂度适中的首个候选，是保留当前 oneVPL 初始化、参数协商、异步任务和码流交付，取得一个 VPL 内部分配的 NV12 编码表面，通过 `FrameInterface->GetNativeHandle` 取得其 D3D11 资源，在匹配的 OBS 纹理上执行 keyed-mutex 保护的 GPU 复制，再提交给现有异步编码流程。该方案有明确 API 和上游行为依据，能避开当前每帧的 CPU 可读回读、VPL WRITE Map 和 CPU 平面复制；它仍会做一次 GPU 复制，不能宣称零拷贝。尚未在本项目中验证原生资源复制与 VPL 运行时对 D3D11 immediate context 的同步契约，因此它是优先验证候选，不是已选定的生产架构。
+同卡基线应采用 OBS 33 的 GPU 编码纹理入口。最有价值且复杂度适中的首个候选，是保留当前 oneVPL 初始化、参数协商、异步任务和码流交付，取得一个 VPL 内部分配的 NV12 编码表面，通过 `FrameInterface->GetNativeHandle` 取得其 D3D11 资源，在匹配的 OBS 纹理上执行 keyed-mutex 保护的 GPU 复制，再提交给现有异步编码流程。该方案有明确 API 和上游行为依据，能避开当前每帧的 CPU 可读回读、VPL WRITE Map 和 CPU 平面复制；它仍会做一次 GPU 复制，不能宣称零拷贝。隔离探针已验证此方式在本机两块 GPU 上编码变化帧并正确解码，且不需要应用显式的逐帧 Flush 或 GPU 完成等待。生产架构仍未选定，原因是活动编码时内部表面获取观察到偶发长等待，且 OBS keyed-mutex 集成尚未验证。
 
 先用该候选建立同卡 B580 插件纹理编码与官方 B580 QSV 的可比基线。若同卡插件仍有明显退化，先拆分 OBS 纹理集成、设备/表面处理、参数生效值和 VPL 编码后端差异。只有同卡基线可信后，才把 B580 渲染、UHD 770 编码的额外差异归到跨卡交付与不同硬件，并评估其端到端收益。现有 raw 路径保留为已验证的兼容及对照路径，E/F 结果说明其高负载代价可能很大，不构成优先修复 OBS raw 回读或放弃跨卡编码的理由。
 
-**当前建议：** 暂时保留 oneVPL 后端与显式 LUID 绑定，先做同卡纹理原生句柄 GPU 复制的短隔离可行性探针。若原生句柄访问或同步需要额外复杂机制，再以 oneVPL surface import/自有纹理池和有限复用的官方 QSV 分配器作候选比较。暂不直接移植整个官方后端，不直接实现跨卡异步通路，也不将任何候选提升为产品契约。
+**当前建议：** 暂时保留 oneVPL 后端与显式 LUID 绑定。原生表面 GPU copy 探针已达到机制可行性目标，适合作为第一版同卡纹理后端的实现候选。生产实施仍需用现有 VPL task/backpressure 机制验证活动回调的 surface 获取延迟，并在 Portable OBS 校验 keyed-mutex 交接。若延迟尾部持续影响 OBS 纹理队列，再比较 oneVPL surface import/自有纹理池和有界复用的官方 QSV 风格 surface pool。暂不直接移植整个官方后端，不直接实现跨卡异步通路，也不将候选提升为正式产品契约。
 
 ## 2. 项目目标与架构分层
 
@@ -104,11 +104,12 @@ VPL 的 native handle 足以让“取得内部编码面并 GPU copy”值得验�
 
 ## 7. 建议推进顺序与决策边界
 
-1. **先完成可行性探针**：same-adapter VPL internal surface native handle + D3D11 copy。只改隔离 probe，不改 encoder 生产代码，不启动游戏/3DMark。
-2. 探针若符合所有权、设备/格式与同步契约，制定小范围 OpenSpec Change，新增 OBS texture encoder entry/routing 与内部 surface GPU-copy feeder，复用现有 VPL encode task/packet code。覆盖同卡设备识别、纹理锁失败、资源失败、异步 BUSY/无输出、PTS/B-frame、停止/重启和 raw fallback。
+1. 同卡 VPL internal surface native handle + D3D11 copy 的隔离可行性已验证。只改 probe，未改 encoder 生产代码，也未运行游戏/3DMark。
+2. 生产实施需用小范围 OpenSpec Change 新增 OBS texture encoder entry/routing 与 GPU-copy feeder，复用现有 VPL encode task/packet code，并验证内部 surface 获取长尾、同卡设备识别、OBS keyed-mutex 失败路径、资源失败、异步 BUSY/无输出、PTS/B-frame、停止/重启和 raw fallback。
 3. 用 Portable OBS 建立官方 B580 QSV texture 与插件 B580 texture 的同卡功能/性能基线。若差异小且产物有效，再开展用户确认的真实负载验证。
-4. 同卡路径可信后，单独决定跨卡传输方案。以现有 raw 路径作功能/性能对照，再通过有界 staging microbench 判断其潜在改善价值。只有当具体数据支持时再研究 D3D12/cross-adapter sharing。
-5. 结果满足实际目标后，才扩大 codec/pixel format。未来的共用应围绕已经实测重复的设备绑定、surface ownership、OBS 路由和异步输出；格式转换、参数 negotiation、HDR/color metadata、bitstream 与 ROI 按 codec/format 形成专属契约。
+4. 若 VPL internal surface 获取等待影响 callback，先比较 owned/imported texture pool 与 QSV 风格的固定 surface pool，避免直接引入额外 worker 和第二套任务队列。
+5. 同卡路径可信后，单独决定跨卡传输方案。以现有 raw 路径作功能/性能对照，再通过有界 staging microbench 判断其潜在改善价值。只有当具体数据支持时再研究 D3D12/cross-adapter sharing。
+6. 结果满足实际目标后，才扩大 codec/pixel format。未来的共用应围绕已经实测重复的设备绑定、surface ownership、OBS 路由和异步输出；格式转换、参数 negotiation、HDR/color metadata、bitstream 与 ROI 按 codec/format 形成专属契约。
 
 目前不需要用户决定逐函数实现、配置项或测试命令。真正需要共同讨论的是同卡纹理探针结果之后是否批准新增生产输入路径，以及同卡对照达到何种可接受差距后进入跨卡方案。正式整机测试仍先共同确定条件。
 
@@ -119,4 +120,33 @@ VPL 的 native handle 足以让“取得内部编码面并 GPU copy”值得验�
 - oneVPL 2.17 surface API and import contract：[mfxstructures.h](https://github.com/intel/libvpl/blob/ec718e8ede859f16d29c3cdeba3a3025031bc83d/api/vpl/mfxstructures.h)、[mfxmemory.h](https://github.com/intel/libvpl/blob/ec718e8ede859f16d29c3cdeba3a3025031bc83d/api/vpl/mfxmemory.h)、[surface sharing example](https://github.com/intel/libvpl/blob/ec718e8ede859f16d29c3cdeba3a3025031bc83d/doc/spec/source/snippets/prg_surface_sharing.cpp)
 - Existing project evidence：[report 03](03-experiments-and-findings.md)、[Time Spy E/F report 07](07-timespy-replay-pilot.md)、P1.1 engineering/release record [report 06](06-p1.1-architecture-assessment.md)。
 - Existing third-party oneVPL OBS texture prototype at pinned commit [`df720ee2b1cb2449d661bad8ffd60dc7347b64e2`](https://github.com/HEIHUAa/obs-qsv-onevpl-boost/tree/df720ee2b1cb2449d661bad8ffd60dc7347b64e2): it maintains an owned D3D11 texture pool, pre-imports pool resources with `ImportFrameSurface`, and copies OBS texture under keyed mutex before encode. This corroborates feasibility of the pattern only; it is not upstream OBS evidence or a validation of that project's correctness/performance. No direct dependency or code was added.
+
+## 9. Same-adapter native-surface probe result
+
+### Conditions and method
+
+The reproducible probe is [`native_surface_probe.cpp`](../../experiments/vpl-probe/native_surface_probe.cpp), built in Release from the pinned [libvpl source](../../experiments/vpl-probe/README.md). The tested libvpl commit is `ec718e8ede859f16d29c3cdeba3a3025031bc83d` (API 2.17). It ran on the existing Windows 11 build 26300 host with HAGS left enabled, Arc B580 driver `32.0.101.9261`, and UHD 770 driver `32.0.101.7095`. OBS source used for API comparison is pinned at `f2aa9ce69caa7239ef26660b5889de4f53d9880e`. Build log, per-adapter stdout, executable, and transient HEVC outputs remain under the ignored `_sandbox/native-surface-probe-build/` directory. The streamed HEVC outputs were deleted after decode verification and were not committed.
+
+Each adapter used an exact VPL `DeviceLUID` filter and a D3D11 device created for the matching DXGI adapter. The probe initialized HEVC Main, NV12, 2560×1440 at 60 fps, ICQ 28, TU4, LowPower on, AsyncDepth 4, and a GOP with B frames. It created four distinct NV12 textures on the same D3D11 device and cycled them through 48 frames. For each frame it acquired an internal VPL encode surface, checked `GetNativeHandle` type, dimensions, format, selected LUID and `Data.Locked == 0`, copied into the borrowed resource while holding the VPL surface, then submitted it. Three modes were tested: no explicit `Flush` or host wait, `Flush` without waiting, and `Flush` followed by a D3D11 event query before encode. Each stream was decoded by VPL and checked for 48 frames in repeating four-pattern order.
+
+### Verified facts and measurements
+
+- On both devices the native resource was `MFX_RESOURCE_DX11_TEXTURE`, `DXGI_FORMAT_NV12` (`103`), 2560×1440, single-sample, on the selected device LUID, with `Data.Locked == 0` after `MFXMemory_GetSurfaceForEncode`. Its D3D11 device COM identity matched the exact device passed to the VPL session.
+- All three modes encoded and decoded 48 frames on each device. The decoded first-cycle luma means were approximately `43.5, 88.4, 133.3, 178.5`, and the complete stream matched the repeating pattern order. The test exercised changing content and detected stale or reordered pattern delivery.
+- In the no-flush mode, the probe issued no per-frame CPU `Map`/`Unmap`, D3D11 `Flush`, or event wait. On these two local runtime/driver combinations, `EncodeFrameAsync` followed by the normal output synchronization yielded the correct order. This is empirical validation for the tested configurations, not a universal oneVPL guarantee.
+- The copy-only event-query sample ran before any encode operation was submitted. B580 averaged 0.117 ms for the CPU `CopyResource` plus `Flush` call and 0.282 ms from command start until the event was observed complete. UHD 770 averaged 0.053 ms and 2.213 ms respectively. These are one short observation per device. Event completion includes driver/GPU scheduling and work ordered ahead of the marker, so these are not intrinsic copy-bandwidth figures.
+- During the no-flush 48-frame encode, B580 `GetSurfaceForEncode` accumulated 23.5 ms, with a 12.9 ms maximum and four calls over 1 ms. UHD 770 accumulated 5.4 ms, with a 2.9 ms maximum and two calls over 1 ms. With no encode tasks in flight, this API averaged 0.047 ms (maximum 0.368 ms) on B580 and 0.023 ms (maximum 0.182 ms) on UHD 770. The difference is consistent with internal surface-pool/backpressure interaction, but these short runs do not establish a stable latency distribution or the exact driver cause.
+- An initial probe version allowed more work in flight than negotiated AsyncDepth and used `Sleep(1)` retries on `MFX_WRN_DEVICE_BUSY`. Those runs included scheduler-extended busy sleeps and were excluded from the conclusion. The final probe limits in-flight work to negotiated AsyncDepth and follows VPL busy handling by synchronizing an existing point or oldest task before retry. The final no-flush runs had no BUSY retry sleeps.
+
+Aggregate 48-frame encode times are not used as a performance comparison. The probe is not an OBS callback test, the GPUs have different hardware/runtime behavior, and one run per condition is insufficient for a throughput claim. The event-wait-per-frame mode sees prior encode work on the device queue and is not isolated copy latency.
+
+### Contract interpretation and decision
+
+oneVPL 2.17 documents `GetNativeHandle` as returning the native handle as-is without incrementing its reference count. The resource remains library-owned and has no lifetime guarantee after the VPL surface is released. The probe holds the VPL surface across the copy and takes/releases a temporary COM reference to the borrowed texture. `GetNativeHandle` documents resource access and lifetime but does not spell out an external D3D11 write fence or ordering contract. oneVPL's `Map(MFX_MAP_WRITE)` contract concerns CPU access and requires an unlocked surface; it does not prescribe CPU mapping around an external D3D11 copy. The test verifies `Data.Locked == 0` before the copy. D3D11 event queries establish command completion; `Flush` submits buffered commands but does not wait for completion.
+
+This makes a VPL internal surface plus one same-device GPU copy a credible minimal same-card implementation candidate. It avoids raw readback and CPU mapping and did not require an explicit per-frame host wait on the tested driver/runtime pairs. The active-encode `GetSurfaceForEncode` delay tail is the main unresolved implementation concern. A production callback must not create unexplained OBS texture-queue holds. Keep VPL's task/backpressure behavior bounded and measure callback latency in Portable OBS. If the surface-acquisition tail persists with the production task queue, compare an imported private texture pool or QSV-style owned surface pool before adding a worker thread or a more complex transport layer.
+
+The probe did not exercise OBS shared-texture keyed-mutex acquisition/release, OBS callback routing, color metadata, scaling, or cross-adapter input. Those are integration questions, not failures of the tested native-surface copy mechanism. No production source or formal P1 spec changed in this experiment.
+
+Additional pinned interface references: [oneVPL 2.17 `mfxFrameSurfaceInterface`](https://github.com/intel/libvpl/blob/ec718e8ede859f16d29c3cdeba3a3025031bc83d/api/vpl/mfxstructures.h), [oneVPL error handling guidance](https://github.com/intel/libvpl/blob/ec718e8ede859f16d29c3cdeba3a3025031bc83d/doc/spec/source/programming_guide/VPL_prg_err.rst), [D3D11 `Flush`](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11devicecontext-flush), and [D3D11 event queries](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ne-d3d11-d3d11_query).
 

@@ -35,3 +35,8 @@ add_executable(feature_matrix feature_matrix.cpp)
 target_compile_definitions(feature_matrix PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
 target_compile_options(feature_matrix PRIVATE /W3 /utf-8)
 target_link_libraries(feature_matrix PRIVATE VPL d3d11 dxgi dxguid cfgmgr32 advapi32 psapi)
+
+add_executable(native_surface_probe native_surface_probe.cpp)
+target_compile_definitions(native_surface_probe PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+target_compile_options(native_surface_probe PRIVATE /W3 /utf-8 /EHsc)
+target_link_libraries(native_surface_probe PRIVATE VPL d3d11 dxgi dxguid)
