@@ -15,3 +15,4 @@
 - [x] Record callback/surface-acquisition observations. Defer the comparable official-QSV workload/performance comparison until a jointly agreed test plan. Do not run game/3DMark or long whole-machine tests in this change.
 - [x] Update report 08, README, PR status/body, and test evidence to match the delivered implementation and its measured limits.
 - [x] Review the production handoff and aligned surface contract. Verify real NV12 timeout, 1440p and 1080p Portable output, and retire the acquisition counters. Candidate binary and verification limits are recorded in [report 08 §11](../../../docs/research/08-same-adapter-texture-architecture.md).
+- [x] Complete the subsequently authorized B580 Time Spy pair. [Report 08 §12](../../../docs/research/08-same-adapter-texture-architecture.md) records the frozen build, capture coverage, per-workload counters and limits of the comparison.
