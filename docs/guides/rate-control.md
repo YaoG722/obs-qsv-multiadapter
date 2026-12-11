@@ -11,11 +11,11 @@
 | CQP | QPI、QPP、QPB，本插件给三者设置相同 QP | 指定不同帧类型的基础量化参数，文件大小随内容变化。 |
 | ICQ | ICQQuality，1–51，1 为最高质量 | 让运行时以主观质量为目标做码控。数值越小，通常保留更多细节并产生更多数据。API 没有规定各设备对应的码率、PSNR 或逐帧 QP。 |
 
-ICQ 28 和 CQP 28 表达不同请求。Target Usage、LowPower、LookAhead、GOP、B 帧、参考帧和驱动也会影响最终决策、速度与体积。比较时保存请求、Query 结果和 Init 后的 GetVideoParam，特别标记回退后的有效参数。插件只向当前模式传递相应参数。[插件参数构造及协商](../src/vpl-encoder.cpp) · [Intel 的 ICQQuality 定义](https://github.com/intel/libvpl/blob/ec718e8ede859f16d29c3cdeba3a3025031bc83d/api/vpl/mfxstructures.h#L975-L982) · [Intel 的码控模式定义](https://github.com/intel/libvpl/blob/ec718e8ede859f16d29c3cdeba3a3025031bc83d/api/vpl/mfxstructures.h#L1425-L1437)
+ICQ 28 和 CQP 28 表达不同请求。Target Usage、LowPower、LookAhead、GOP、B 帧、参考帧和驱动也会影响最终决策、速度与体积。比较时保存请求、Query 结果和 Init 后的 GetVideoParam，特别标记回退后的有效参数。插件只向当前模式传递相应参数。[插件参数构造及协商](../../src/vpl-encoder.cpp) · [Intel 的 ICQQuality 定义](https://github.com/intel/libvpl/blob/ec718e8ede859f16d29c3cdeba3a3025031bc83d/api/vpl/mfxstructures.h#L975-L982) · [Intel 的码控模式定义](https://github.com/intel/libvpl/blob/ec718e8ede859f16d29c3cdeba3a3025031bc83d/api/vpl/mfxstructures.h#L1425-L1437)
 
 ## 同一设置在 B580 与 UHD 770 上的表现
 
-本机用同一可执行文件向两张卡分别送入相同的 180 帧 NV12 和 PTS，二者的 ICQ 请求、Query、初始化读回均为 28。GT1 得到 3.769 / 11.464 Mbps 和 40.82 / 44.10 dB，GT2 得到 12.856 / 22.433 Mbps 和 40.98 / 43.45 dB（均按 B580 / UHD 排列）。参考帧来自 UHD 回放的解码，PSNR 只衡量再编码相对这份输入新增的失真。历史官方 B580 与插件 B580 的两段码率差均小于 1%。这些控制支持目标适配器及运行时是本机码率差异的主要来源，不能从中拆分硅片、固件和驱动各自的贡献。[实验参数、原件身份及复算方法](research/09-cross-adapter-delivery.md#identical-input-control)
+本机用同一可执行文件向两张卡分别送入相同的 180 帧 NV12 和 PTS，二者的 ICQ 请求、Query、初始化读回均为 28。GT1 得到 3.769 / 11.464 Mbps 和 40.82 / 44.10 dB，GT2 得到 12.856 / 22.433 Mbps 和 40.98 / 43.45 dB（均按 B580 / UHD 排列）。参考帧来自 UHD 回放的解码，PSNR 只衡量再编码相对这份输入新增的失真。历史官方 B580 与插件 B580 的两段码率差均小于 1%。这些控制支持目标适配器及运行时是本机码率差异的主要来源，不能从中拆分硅片、固件和驱动各自的贡献。[实验参数、原件身份及复算方法](../research/cross-adapter/09-cross-adapter-delivery.md#identical-input-control)
 
 rigaya 的 HEVC 8-bit normal 两组独立样本给出了相似方向。下表按十进制 Mbps 转换原日志中的 kbps，质量取日志 VMAF。[测试脚本](https://github.com/rigaya/vq_results/blob/ade793e6f23e62a007a412f226720e3d43bdb430/scripts/ssim.py) · [素材 1 B580](https://github.com/rigaya/vq_results/blob/ade793e6f23e62a007a412f226720e3d43bdb430/results/ssim1_log_RIGAYA10-PC_b580.txt) · [素材 1 UHD](https://github.com/rigaya/vq_results/blob/ade793e6f23e62a007a412f226720e3d43bdb430/results/ssim1_log_RIGAYA2-PC_i9_12900k.txt) · [素材 2 B580](https://github.com/rigaya/vq_results/blob/ade793e6f23e62a007a412f226720e3d43bdb430/results/ssim2_log_RIGAYA10-PC_b580.txt) · [素材 2 UHD](https://github.com/rigaya/vq_results/blob/ade793e6f23e62a007a412f226720e3d43bdb430/results/ssim2_log_RIGAYA2-PC_i9_12900k.txt)
 

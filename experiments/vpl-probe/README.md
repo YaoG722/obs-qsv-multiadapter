@@ -1,6 +1,6 @@
 # Standalone Multi-Adapter VPL Hardware Probes
 
-Minimal C++17 verification programs used to empirically validate Intel VPL 2.x multi-adapter behavior on Windows x64 (`Intel Arc B580` + `Intel UHD 770`, HAGS enabled). Results are recorded in [docs/research/03-experiments-and-findings.md](../../docs/research/03-experiments-and-findings.md).
+Minimal C++17 verification programs used to empirically validate Intel VPL 2.x multi-adapter behavior on Windows x64 (`Intel Arc B580` + `Intel UHD 770`, HAGS enabled). Results are recorded in [docs/research/foundations/03-experiments-and-findings.md](../../docs/research/foundations/03-experiments-and-findings.md).
 
 ## Targets
 
@@ -44,4 +44,4 @@ _sandbox/native-surface-probe-build/native_surface_probe.exe B580 _sandbox/nativ
 _sandbox/native-surface-probe-build/native_surface_probe.exe UHD770 _sandbox/native-surface-probe-build/results/UHD770
 ```
 
-The probe compares a copy submitted without an explicit `Flush`, a `Flush` without a host wait, and a `Flush` followed by a D3D11 event-query wait. It also measures a copy-only event completion before any encode work is submitted. In the encode loop it limits in-flight tasks to negotiated `AsyncDepth`, drains the oldest task before acquiring more surfaces, and writes bitstreams only after `MFXVideoCORE_SyncOperation`. The event-wait mode's marker runs in the same D3D11 context after prior frame work, so its wait includes earlier device queue work and is not isolated copy cost. The copy-only marker runs before encode submissions. This microprobe validates mechanism and rough delay sources; its 48-frame wall times are not a throughput benchmark. See [research report 08](../../docs/research/08-same-adapter-texture-architecture.md) for the pinned API contract and recorded results.
+The probe compares a copy submitted without an explicit `Flush`, a `Flush` without a host wait, and a `Flush` followed by a D3D11 event-query wait. It also measures a copy-only event completion before any encode work is submitted. In the encode loop it limits in-flight tasks to negotiated `AsyncDepth`, drains the oldest task before acquiring more surfaces, and writes bitstreams only after `MFXVideoCORE_SyncOperation`. The event-wait mode's marker runs in the same D3D11 context after prior frame work, so its wait includes earlier device queue work and is not isolated copy cost. The copy-only marker runs before encode submissions. This microprobe validates mechanism and rough delay sources; its 48-frame wall times are not a throughput benchmark. See [research report 08](../../docs/research/same-adapter/08-same-adapter-texture-architecture.md) for the pinned API contract and recorded results.

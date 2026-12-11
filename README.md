@@ -6,9 +6,9 @@ Standalone **OBS Studio 33+** hardware video encoder plugin for **Windows x64** 
 
 | Available today | Evidence and scope |
 |---|---|
-| **On main** | HEVC SDR raw input supports explicit GPU selection. The separate texture encoder supports the OBS render adapter. The maintainer accepted B580 build `75df7f7` after a paired 14789/14729 official/plugin graphics score and zero render/output skips in the graphics-test windows. [Same-adapter acceptance](docs/research/08-same-adapter-texture-architecture.md) |
-| **Research build** | B580 rendering with UHD 770 encoding works through a dedicated source staging texture, one-frame delay and target-native upload. One full paired run scored 14587/13989 (official B580 / cross-adapter UHD), with zero render/output skips in both graphics windows and two decodable four-track replays. Short event-driven restarts succeeded. Cold-start latency and longer replay use still need validation. [Research and reproduction](docs/research/09-cross-adapter-delivery.md) |
-| **Next baseline** | Engineer the measured staging route behind explicit GPU selection, preserve the accepted same-adapter path, and validate failure handling, layout and restart behavior. Alternative transports can proceed independently. [Engineering review](docs/research/10-staging-baseline-review.md) · [Quality, bitrate and replay capacity](docs/rate-control.md) |
+| **On main** | HEVC SDR raw input supports explicit GPU selection. The separate texture encoder supports the OBS render adapter. The maintainer accepted B580 build `75df7f7` after a paired 14789/14729 official/plugin graphics score and zero render/output skips in the graphics-test windows. [Same-adapter acceptance](docs/research/same-adapter/08-same-adapter-texture-architecture.md) |
+| **Research build** | B580 rendering with UHD 770 encoding works through a dedicated source staging texture, one-frame delay and target-native upload. One full paired run scored 14587/13989 (official B580 / cross-adapter UHD), with zero render/output skips in both graphics windows and two decodable four-track replays. Short event-driven restarts succeeded. Cold-start latency and longer replay use still need validation. [Research and reproduction](docs/research/cross-adapter/09-cross-adapter-delivery.md) |
+| **Next baseline** | Engineer the measured staging route behind explicit GPU selection, preserve the accepted same-adapter path, and validate failure handling, layout and restart behavior. Alternative transports can proceed independently. [Engineering review](docs/research/cross-adapter/10-staging-baseline-review.md) · [Quality, bitrate and replay capacity](docs/guides/rate-control.md) |
 
 ## Design Goals
 
@@ -64,16 +64,16 @@ Built OBS 33 plugin package is staged under the selected build directory, for ex
 
 ## Research & Verification Evidence
 
-- [01. Local Environment & OBS 33.0.3 Baseline](docs/research/01-environment-and-baseline.md)
-- [02. Ecosystem, Upstream OBS & Third-Party Code Audit](docs/research/02-ecosystem-and-code-audit.md)
-- [03. Isolated Multi-Adapter VPL Hardware Experiments](docs/research/03-experiments-and-findings.md)
-- [04. Architecture Options, Trade-Offs & Roadmap](docs/research/04-architecture-options-and-roadmap.md)
-- [05. P1 Implementation & Verification Report](docs/research/05-p1-verification-report.md)
-- [06. P1.1 Architecture Assessment & Performance Baseline Plan](docs/research/06-p1.1-architecture-assessment.md)
-- [07. Time Spy Replay Pilot & Raw Delivery Diagnostics](docs/research/07-timespy-replay-pilot.md)
-- [08. Same-Adapter Texture Architecture Reassessment](docs/research/08-same-adapter-texture-architecture.md)
-- [09. Cross-adapter NV12 delivery and staging probe](docs/research/09-cross-adapter-delivery.md)
-- [10. Staging baseline engineering review](docs/research/10-staging-baseline-review.md)
+- [01. Local Environment & OBS 33.0.3 Baseline](docs/research/foundations/01-environment-and-baseline.md)
+- [02. Ecosystem, Upstream OBS & Third-Party Code Audit](docs/research/foundations/02-ecosystem-and-code-audit.md)
+- [03. Isolated Multi-Adapter VPL Hardware Experiments](docs/research/foundations/03-experiments-and-findings.md)
+- [04. Architecture Options, Trade-Offs & Roadmap](docs/research/foundations/04-architecture-options-and-roadmap.md)
+- [05. P1 Implementation & Verification Report](docs/research/raw/05-p1-verification-report.md)
+- [06. P1.1 Architecture Assessment & Performance Baseline Plan](docs/research/raw/06-p1.1-architecture-assessment.md)
+- [07. Time Spy Replay Pilot & Raw Delivery Diagnostics](docs/research/raw/07-timespy-replay-pilot.md)
+- [08. Same-Adapter Texture Architecture Reassessment](docs/research/same-adapter/08-same-adapter-texture-architecture.md)
+- [09. Cross-adapter NV12 delivery and staging probe](docs/research/cross-adapter/09-cross-adapter-delivery.md)
+- [10. Staging baseline engineering review](docs/research/cross-adapter/10-staging-baseline-review.md)
 
 ## License & Third-Party Dependency Compatibility
 

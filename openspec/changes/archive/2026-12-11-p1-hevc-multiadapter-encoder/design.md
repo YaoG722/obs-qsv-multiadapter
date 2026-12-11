@@ -2,7 +2,7 @@
 
 ## Context
 
-本项目为面向 Windows x64、OBS Studio 33+（开发与验证基线 `33.0.3`，上游 commit `f2aa9ce69caa7239ef26660b5889de4f53d9880e`）的独立 Intel QSV 多适配器硬件编码插件，许可证采用 `GPL-2.0-or-later`，静态链接固定版本的 `intel/libvpl` 2.x（基线 commit `ec718e8ede859f16d29c3cdeba3a3025031bc83d`，API 2.17）。项目背景与动机见 [proposal.md](proposal.md)，前期源码审计与本机双 GPU（Intel Arc B580 + Intel UHD 770，HAGS 开启）实测证据详见 `docs/research/01-environment-and-baseline.md` 至 `04-architecture-options-and-roadmap.md`。
+本项目为面向 Windows x64、OBS Studio 33+（开发与验证基线 `33.0.3`，上游 commit `f2aa9ce69caa7239ef26660b5889de4f53d9880e`）的独立 Intel QSV 多适配器硬件编码插件，许可证采用 `GPL-2.0-or-later`，静态链接固定版本的 `intel/libvpl` 2.x（基线 commit `ec718e8ede859f16d29c3cdeba3a3025031bc83d`，API 2.17）。项目背景与动机见 [proposal.md](proposal.md)，前期源码审计与本机双 GPU（Intel Arc B580 + Intel UHD 770，HAGS 开启）实测证据详见 `docs/research/foundations/01-environment-and-baseline.md` 至 `04-architecture-options-and-roadmap.md`。
 
 关键既有硬件事实与证据边界：
 - 本机双 Intel GPU 处于不同驱动分支与 VPL API 版本（Arc B580 `32.0.101.9175` / API 2.17；UHD 770 `32.0.101.7095` / API 2.15），且存在 IDD 虚拟显示器导致的 DXGI 同名重复适配器（不同 LUID、无 VPL 实现）。
@@ -39,7 +39,7 @@ data/locale/
 ```
 
 - **理由**：将 VPL 底层与 OBS C 回调隔离，便于核心解析逻辑（三层设备匹配、时间戳换算、缓冲扩容、IDR 注入、超时预算状态机）脱离 OBS 运行时进行独立单元测试与后端真机矩阵验证。
-- **替代方案**：修补/提取官方 `obs-qsv11` 或 Fork `ma3uk`/`Boost`；因历史债务与 UB 过多均已淘汰（见 `docs/research/02-ecosystem-and-code-audit.md`）。
+- **替代方案**：修补/提取官方 `obs-qsv11` 或 Fork `ma3uk`/`Boost`；因历史债务与 UB 过多均已淘汰（见 `docs/research/foundations/02-ecosystem-and-code-audit.md`）。
 
 ### Decision 2: 单模块级固定过滤 `mfxLoader` + 每实例独立资源与分路径清理
 

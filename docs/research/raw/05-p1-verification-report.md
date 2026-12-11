@@ -162,7 +162,7 @@
 
 审查基准 `4535eee53908fe99241cce2a9d7a7625dcf451f4`。源码核查发现有符号码率先缩窄再计算乘数，异常设置可能导致除零；OBS 33.0.3 定义的 V210/R10L 也会绕过原先的高位深拒绝分支。修订采用生效字段校验和明确的 SDR 格式范围。既有资源统计只代表本机采样窗口内的增量。
 
-**实测。** 固定通用 loader 筛选、按 LUID 创建设备、启用 D3D 多线程保护，成功 SetHandle 后，在两张卡上各做三次 GetHandle。每次均返回所传设备指针，成对 AddRef/Release 诊断读数在 UHD 770 (32.0.101.7095) 与 B580 (32.0.101.9175) 都为 4→4、4→4、4→4。以根 CMake 配置构建目标 `qsv_ma_handle_probe`，在独立短生命周期进程运行。探针不推断返回指针的所有权，进程退出后回收其资源。[探针](../../experiments/vpl-probe/get_handle_probe.cpp)
+**实测。** 固定通用 loader 筛选、按 LUID 创建设备、启用 D3D 多线程保护，成功 SetHandle 后，在两张卡上各做三次 GetHandle。每次均返回所传设备指针，成对 AddRef/Release 诊断读数在 UHD 770 (32.0.101.7095) 与 B580 (32.0.101.9175) 都为 4→4、4→4、4→4。以根 CMake 配置构建目标 `qsv_ma_handle_probe`，在独立短生命周期进程运行。探针不推断返回指针的所有权，进程退出后回收其资源。[探针](../../../experiments/vpl-probe/get_handle_probe.cpp)
 
 **契约与推断。** 固定版本头文件规定回读 COM 接口增加引用并要求调用者释放。诊断读数支持本机按借用指针处理的解释，其他运行时行为仍未知。生产代码删除该回读，保留 loader 索引、实际 D3D11 LUID、SetHandle、QueryVersion/Platform 和真机执行归属验证。[Intel 头文件](https://github.com/intel/libvpl/blob/ec718e8ede859f16d29c3cdeba3a3025031bc83d/api/vpl/mfxvideo.h#L147-L164)
 
