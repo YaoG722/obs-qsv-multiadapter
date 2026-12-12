@@ -1,5 +1,9 @@
 # 统一 HEVC 入口与跨卡 Staging 工程候选 · 2026-12-12
 
+当前验收包对应生产提交 `34ed8af`，Release DLL SHA-256 `E7615B13F47F0517C067784A9F42166A06EB3F84FBD4A43B144A1737561758F9`。本机目录为 `_sandbox/baseline-review/candidate-34ed8af/obs-qsv-multiadapter/`。本轮复核、短测原件和剩余验收见[最终候选复核](#最终候选复核)。下列首次工程验证及启动准备交叉保留当时的构建身份。
+
+## 首次工程候选
+
 生产源码 `0d4f4b9`，Release DLL SHA-256 `AEACE3CAF71BC3CE18C1F82017854A9DCB63E39B41D6C91B3090654FEFF21EDB`。本机候选包保存在 `_sandbox/baseline-review/candidate-0d4f4b9/obs-qsv-multiadapter/`。下文原件目录均相对于 `_sandbox/baseline-review/`。各 Portable 进程实际加载 `plugins/obs-qsv-multiadapter/obs-qsv-multiadapter.dll`，逐进程查询模块路径并对文件计算 SHA-256。隔离安装和包中的两份 locale 与源码一致。[构建与部署](../../guides/build-and-test.md) · [测试入口与命令](../../../tests/integration/README.md)
 
 本机为 OBS 33.0.3 x64、Windows build 26300.9974、i5-14600K。B580 驱动 32.0.101.9261 承担 OBS 渲染，UHD 770 驱动 32.0.101.7095。系统 HAGS 开启，OBS 枚举 B580 为 Enabled、UHD 为驱动不支持。工程候选的短测采用动态合成内容。真实 Time Spy 配对使用另一 DLL，冻结同卡为 `75df7f7` / `9AF41D81BD5A7B8FD0C1489643A701E548F51853CCEA4754433612EA15D8524F`，冻结跨卡为 `82b4d12` / `E854548A25A50BFC7208AF0A51A48C0E4BE4BDCE7D25FAB97473329BAE01D7FC`。历史 −4.10% 对应后者与同期官方 B580 的一次配对。[同卡验收](../same-adapter/08-same-adapter-texture-architecture.md) · [跨卡工作负载及复现](09-cross-adapter-delivery.md)
@@ -63,3 +67,25 @@
 ## 隔离工作区收尾
 
 已清理当前 Portable 中五个旧 Raw 试验配置（B1Clean、P1ArcReview、P1FinalLegacy、P1GuiReview、P1Test）、对应的废弃场景与七个跟现用场景哈希相同的 `.bak`。可复用工具直接建统一入口配置。历史构建层移除三份经校验重复的 DLL，旧 Portable 的重复部署层另移除三份 DLL 及相应同哈希 locale；两个历史构建目录清掉 19 个可重建 `.obj`，并清理旧 PR 正文草稿和一次性迁移脚本。三轮布局探针的输入按尺寸和完整 SHA-256 核对，每种尺寸保留一份原始 NV12，清理 24 份完全相同的生成输入（2,254,349,952 字节），各轮编码输出及日志保留。探针现按尺寸只写一次输入。独立冻结安装及其媒体、日志、trace、事件原件、早期 VPL 探针样片保留。两个 Time Spy 冻结 DLL 已在清理后复核哈希。`candidate-0d4f4b9/` 单独保留测试通过的候选包，以免下一次构建覆盖。
+
+
+## 最终候选复核
+
+2026-12-12，`34ed8af`，使用上文同一 OBS、系统、驱动和 HAGS 配置，`windows-release`、MSVC 14.52.37025、固定版本 OBS/VPL。原件在 `_sandbox/baseline-review/final-quality/`。构建包、冻结包、隔离部署和宿主、同卡 Portable、Mover、跨卡资源短测进程实际加载文件的哈希与本文开头一致。两份 locale 按源码核对。构建现会在只改 locale 时更新包内文件。
+
+- 设备所有权按 COM 对象核验。同卡目标、跨卡目标以及跨卡源 texture/context 的 owner 地址相同时直接通过。地址不同再对两端查询 canonical IUnknown；不同 D3D device 即使位于同一物理 GPU 也不能混用。GetDevice 取得的引用在检查后释放，VPL 的原生 handle 只在拥有 surface 引用期间借用。实机负例覆盖同卡不同 device；同一对象返回不同接口地址的情形由 COM 契约覆盖，本机未观察到该现象。[COM 身份规则](https://github.com/MicrosoftDocs/win32/blob/215331f9a813328460cc1f0573581da2df1b7a68/desktop-src/com/rules-for-implementing-queryinterface.md) · [VPL 原生资源契约](https://github.com/intel/libvpl/blob/ec718e8ede859f16d29c3cdeba3a3025031bc83d/api/vpl/mfxstructures.h#L727-L746)
+- OBS 33.0.3 由实际 mix 决定 NV12 texture 可用性；普通帧转换回调的结果只在 raw consumer 分支使用。移除了该回调、普通帧格式列表、旧启动文案，以及会使实际码控与属性选择不一致的隐藏 `cbr` 覆盖。后端继续接收独立 Y/UV 平面。渲染卡不能作为默认 HEVC 目标时，提示用户选择 GPU。宿主配置负例含遗留 `cbr=true`、无效 ICQ、CQP 下无效 bitrate，分别核对所选模式的生效范围。[OBS 编码输入分支](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/libobs/obs-encoder.c#L375-L385) · [NV12 mix 创建条件](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/libobs/obs.c#L148-L163)
+- 收敛了源 key 临界区，Acquire 成功至 Release 之间只执行非抛出的 D3D copy，Release 成功后发布 key。移除已无调用方的目标 Unmap guard 分支和一份重复的设备枚举辅助实现。遇到 DXGI 枚举硬错误或 VPL 描述枚举异常时终止并报告，避免持续递增索引和用不完整结果解析设备；不支持描述格式的单个实现仍可跳过。此错误分支由源码复核，双卡正常枚举由宿主与独立探针覆盖。[VPL dispatcher 的枚举结果](https://github.com/intel/libvpl/blob/ec718e8ede859f16d29c3cdeba3a3025031bc83d/libvpl/src/mfx_dispatcher_vpl_loader.cpp#L1355-L1392)
+- reader 原先在本次源交接成功前已计入前一输入产生的包。移除该重复计数，OBS 成功交包处继续记录 delivered。公共后端只在返回状态与 sync point 相符时计入 accepted，并按补入参数集后的实际大小检查 packet FIFO 字节上限。同卡非法 handle 提前失败也会清空 packet 输出。源端阻塞 Map、先消费旧槽、一次性启动准备和 OBS destroy 的尾部语义均沿用已有证据。源共享 handle 的数值重用及失效条件仍未建立，候选逐次打开并验证。具体调度或缓存收益宜用同一目标设备另行比较。
+
+| 本轮隔离检查 | 结果与原件 |
+|---|---|
+| Release CTest 与 libobs 宿主 | CTest 2/2。宿主通过显式和失效选卡、同卡与官方 QSV 并发的两种停止顺序、共享、跨卡分频、码控、格式及缩放边界。`host.log`、`host-loaded.json`。 |
+| 同源短帧序列与故障 | 九份 24 帧 HEVC 均完整软件解码，逐份 NV12 哈希与首次候选相同，三种尺寸的 UHD 平面输入和跨卡结果逐字节一致。错误 owner、key、布局、未初始化及前帧受理后的失败门槛通过。`layouts.log`、`layouts/decoded-hashes.json`。 |
+| B580 同卡 Portable | 1440p60 动态录制、独占回放、共享及重建共五个文件通过四轨完整解码、时间戳和标记顺序检查。最后 15 秒窗口共 901 输出帧，OBS 渲染失约增量和编码跳帧均为零。退出计数为 1。`same.log`、`same/`。 |
+| 完整 Mover v2.21.1 | 与上文相同的 1440p60、ICQ 28、四轨、18000 秒 / 9999 MiB 配置；两次实际保存、移动、停止并重启，脚本两次确认 active，无重试。两文件 29,947,419 和 38,801,345 字节，606 和 786 个视频包，四轨完整解码、时间戳和动态标记通过。三次 create 至首包为 291 / 269 / 271 ms，均为 PTS 0 关键帧；每实例 source_tail=1、backend_tail=6。`mover.log`、`mover/`。 |
+| 资源工具短测 | 干净 x264 与 B580 → UHD 各两轮，每轮保存；四个文件通过解码。工具按进程检查模块，干净组结果为 null，插件组记录加载路径与 SHA-256。两组均正常退出。原件 `resources/{clean,cross}/` 含退出日志、身份与等时静置数据，逐轮 CSV 在其上一级。 |
+
+两轮短测在第一轮与第二轮各静置 15 秒，干净组句柄 1876→1872、私有内存 260.0→260.0 MiB；跨卡组 1893→1890、279.7→280.2 MiB。该工具检查仅有一个测量间隔。独立 Mover 进程三次实例前后的 +15 秒样本为 1912→1916 句柄、505.4→535.4 MiB。退出时干净 x264 报告 2、跨卡短测及 Mover 各报告 1。OBS 输出的是 bmem 分配与释放的净计数，无法标识调用栈、字节数或 COM 对象；干净进程也可产生非零值。下一步用已冻结包与干净对照做协调后的长测，比较暖机后的趋势、同等静置端点、句柄类型、线程与退出计数。若发现候选独有的持续增量，再按资源类型归因。之后由维护者验收托盘游戏/显示捕获、较大回放移动与再次保存，按实际表现协调性能配对。本轮没有候选游戏或 Time Spy 分数。[OBS 退出日志](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/frontend/obs-main.cpp#L1104) · [bmem 计数](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/libobs/util/bmem.c#L99-L150) · [验收任务](../../../openspec/changes/integrate-cross-adapter-staging/tasks.md)
+
+复现首次候选准备开关交叉时，以 `0d4f4b9` 为生产源码基点，并取本分支保存的实验补丁与脚本。补丁以仓库 LF 内容核对可应用。首次候选四组 Portable 的 20 份文件、同 DLL 的准备交叉以及报告 09 的 Time Spy 研究件均保留原归属。
