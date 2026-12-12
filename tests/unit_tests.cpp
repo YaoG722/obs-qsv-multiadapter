@@ -525,6 +525,7 @@ void TestAsyncErrorRejectionsAndUnknownBusyTimeout()
 		bool got = false;
 		CHECK(!enc.EncodeFrame(f, &pkt, &got, &err),
 		      "MFX_ERR_NONE with null syncp must fail explicitly");
+		CHECK(enc.AcceptedFrameCount() == 0, "Invalid submit result must not count as accepted");
 		CHECK(enc.HasFatalError(), "Must mark fatal state");
 		enc.Close();
 		CHECK(!enc.LastCloseDiagnostics().normalFlushAttempted,

@@ -19,36 +19,6 @@ std::string HresultText(const char *operation, HRESULT result)
 	       std::to_string(static_cast<uint32_t>(result)) + ")";
 }
 
-class KeyedMutexLease {
-public:
-	KeyedMutexLease(ComPtr<IDXGIKeyedMutex> mutex, uint64_t nextKey)
-		: m_mutex(std::move(mutex)), m_nextKey(nextKey)
-	{
-	}
-
-	~KeyedMutexLease()
-	{
-		if (m_acquired)
-			(void)m_mutex->ReleaseSync(m_nextKey);
-	}
-
-	void Acquired() noexcept { m_acquired = true; }
-
-	HRESULT Release()
-	{
-		if (!m_acquired)
-			return E_UNEXPECTED;
-		const HRESULT result = m_mutex->ReleaseSync(m_nextKey);
-		m_acquired = false;
-		return result;
-	}
-
-private:
-	ComPtr<IDXGIKeyedMutex> m_mutex;
-	uint64_t m_nextKey = 0;
-	bool m_acquired = false;
-};
-
 } // namespace
 
 struct StagingReader::Impl {
@@ -62,7 +32,6 @@ struct StagingReader::Impl {
 	bool failed = false;
 	uint64_t callbacks = 0;
 	uint64_t consumed = 0;
-	uint64_t packets = 0;
 	LogCallback logger;
 
 	void CopySource(const SharedNv12Texture &input)
@@ -86,7 +55,6 @@ struct StagingReader::Impl {
 		if (FAILED(result) || !mutex)
 			throw std::runtime_error("OBS source texture does not expose IDXGIKeyedMutex");
 
-		KeyedMutexLease lease(mutex, input.nextKey);
 		result = mutex->AcquireSync(input.lockKey, 1000);
 		if (result == WAIT_TIMEOUT)
 			throw std::runtime_error("OBS source keyed mutex timed out");
@@ -94,10 +62,10 @@ struct StagingReader::Impl {
 			throw std::runtime_error("OBS source keyed mutex was abandoned");
 		if (result != S_OK)
 			throw std::runtime_error(HresultText("IDXGIKeyedMutex::AcquireSync", result));
-		lease.Acquired();
+		// Only non-throwing D3D calls while the key is held.
 
 		context->CopyResource(slot.Get(), source.Get());
-		result = lease.Release();
+		result = mutex->ReleaseSync(input.nextKey);
 		if (result != S_OK)
 			throw std::runtime_error(HresultText("IDXGIKeyedMutex::ReleaseSync", result));
 
@@ -115,8 +83,6 @@ struct StagingReader::Impl {
 
 		pending = false;
 		++consumed;
-		if (*receivedPacket)
-			++packets;
 		return true;
 	}
 };
@@ -170,11 +136,10 @@ StagingReader::~StagingReader() noexcept
 		if (m_impl->logger)
 			m_impl->logger(LogLevel::Info, "Cross-adapter reader stopped (callbacks=" +
 				std::to_string(m_impl->callbacks) + " consumed=" + std::to_string(m_impl->consumed) +
-				" packets=" + std::to_string(m_impl->packets) + " source_tail=" +
+				" source_tail=" +
 				std::to_string(m_impl->pending ? 1 : 0) + ")");
 	} catch (...) {
 	}
-
 }
 
 bool StagingReader::Encode(VplEncoder &encoder, const SharedNv12Texture &input,

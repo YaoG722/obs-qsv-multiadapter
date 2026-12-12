@@ -596,6 +596,8 @@ int main(int argc, char **argv)
 	for (const auto &test : numericCases) {
 		obs_data_t *settings = obs_data_create();
 		obs_data_set_string(settings, "rate_control", test.rc);
+		// A stale hidden key must not override the mode shown in properties.
+		obs_data_set_bool(settings, "cbr", true);
 		obs_data_set_int(settings, test.field, test.value);
 		auto *encoder = obs_video_encoder_create("obs_qsv_ma_hevc_texture", "numeric", settings, nullptr);
 		obs_encoder_set_video(encoder, obs_get_video());

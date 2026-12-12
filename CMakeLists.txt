@@ -109,10 +109,13 @@ if(NOT OBS_QSV_MA_BACKEND_ONLY)
   #   <build>/package/obs-qsv-multiadapter/obs-qsv-multiadapter.dll
   #   <build>/package/obs-qsv-multiadapter/data/locale/*.ini
   set(PLUGIN_STAGE_DIR "${CMAKE_CURRENT_BINARY_DIR}/package/obs-qsv-multiadapter")
+  file(GLOB plugin_locales CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "data/locale/*.ini")
+  foreach(locale IN LISTS plugin_locales)
+    configure_file("${locale}" "${PLUGIN_STAGE_DIR}/${locale}" COPYONLY)
+  endforeach()
   add_custom_command(TARGET obs-qsv-multiadapter POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "${PLUGIN_STAGE_DIR}/data/locale"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:obs-qsv-multiadapter>" "${PLUGIN_STAGE_DIR}/obs-qsv-multiadapter.dll"
-    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/data/locale" "${PLUGIN_STAGE_DIR}/data/locale"
     COMMENT "Staging OBS 33 plugin package to ${PLUGIN_STAGE_DIR}"
   )
 else()

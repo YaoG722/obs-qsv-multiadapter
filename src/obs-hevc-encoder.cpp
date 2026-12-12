@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <obs-module.h>
-#include <obs-hevc.h>
 #include <obs-nal.h>
 #include <util/platform.h>
 #include <util/windows/device-enum.h>
@@ -72,36 +71,6 @@ std::string FormatLocalizedMessage(const char *localeKey, const std::string &arg
 	if (pos != std::string::npos)
 		msg.replace(pos, 2, arg1);
 	return msg;
-}
-
-bool IsSupportedSdrFormat(enum video_format fmt) noexcept
-{
-	switch (fmt) {
-	case VIDEO_FORMAT_I420:
-	case VIDEO_FORMAT_NV12:
-	case VIDEO_FORMAT_YVYU:
-	case VIDEO_FORMAT_YUY2:
-	case VIDEO_FORMAT_UYVY:
-	case VIDEO_FORMAT_RGBA:
-	case VIDEO_FORMAT_BGRA:
-	case VIDEO_FORMAT_BGRX:
-	case VIDEO_FORMAT_Y800:
-	case VIDEO_FORMAT_I444:
-	case VIDEO_FORMAT_BGR3:
-	case VIDEO_FORMAT_I422:
-	case VIDEO_FORMAT_I40A:
-	case VIDEO_FORMAT_I42A:
-	case VIDEO_FORMAT_YUVA:
-	case VIDEO_FORMAT_AYUV:
-		return true;
-	default:
-		return false;
-	}
-}
-
-bool IsUnsupportedHdrColorspace(enum video_colorspace cs) noexcept
-{
-	return cs == VIDEO_CS_2100_PQ || cs == VIDEO_CS_2100_HLG;
 }
 
 ColorVuiParams MapObsColorVui(const struct video_output_info *voi) noexcept
@@ -411,18 +380,6 @@ obs_properties_t *HevcGetProperties(void * /*data*/)
 	return props;
 }
 
-void HevcGetVideoInfo(void *data, struct video_scale_info *info)
-{
-	if (!info)
-		return;
-	auto *ctx = static_cast<ObsHevcContext *>(data);
-	info->format = VIDEO_FORMAT_NV12;
-	if (ctx && ctx->obsEncoder) {
-		info->width = obs_encoder_get_width(ctx->obsEncoder);
-		info->height = obs_encoder_get_height(ctx->obsEncoder);
-	}
-}
-
 void *HevcCreate(obs_data_t *settings, obs_encoder_t *encoder)
 {
 	const uint64_t createStartedNs = os_gettime_ns();
@@ -436,8 +393,7 @@ void *HevcCreate(obs_data_t *settings, obs_encoder_t *encoder)
 			return nullptr;
 		}
 
-		if (!IsSupportedSdrFormat(voi->format) ||
-		    IsUnsupportedHdrColorspace(voi->colorspace)) {
+		if (voi->colorspace == VIDEO_CS_2100_PQ || voi->colorspace == VIDEO_CS_2100_HLG) {
 			const char *msg = obs_module_text("Error.UnsupportedFormat");
 			blog(LOG_ERROR,
 			     "%s Unsupported video format (%d) or colorspace (%d): %s",
@@ -447,7 +403,7 @@ void *HevcCreate(obs_data_t *settings, obs_encoder_t *encoder)
 			return nullptr;
 		}
 
-		if (!obs_encoder_video_tex_active(encoder, VIDEO_FORMAT_NV12) ||
+		if (voi->format != VIDEO_FORMAT_NV12 || !obs_encoder_video_tex_active(encoder, VIDEO_FORMAT_NV12) ||
 		    (obs_encoder_scaling_enabled(encoder) && !obs_encoder_gpu_scaling_enabled(encoder))) {
 			obs_encoder_set_last_error(encoder, obs_module_text("Error.TextureUnavailable"));
 			return nullptr;
@@ -490,13 +446,12 @@ void *HevcCreate(obs_data_t *settings, obs_encoder_t *encoder)
 			const auto renderAdapter = SelectInitialDefaultAdapter(
 				allAdapters, CodecKind::HEVC, renderLuid);
 			if (!renderAdapter) {
-				obs_encoder_set_last_error(encoder, obs_module_text("Error.NoAdapterAvailable"));
+				obs_encoder_set_last_error(encoder, obs_module_text("Error.SelectAdapter"));
 				return nullptr;
 			}
 			selectedAdapter = *renderAdapter;
 			obs_data_set_string(settings, kAdapterKey, selectedAdapter.persistentKey.c_str());
 		}
-
 
 		EncoderConfig cfg{};
 		cfg.width = obs_encoder_get_width(encoder);
@@ -504,13 +459,7 @@ void *HevcCreate(obs_data_t *settings, obs_encoder_t *encoder)
 		cfg.fpsNum = voi->fps_num;
 		cfg.fpsDen = voi->fps_den;
 
-		const char *rcStr = obs_data_get_string(settings, "rate_control");
-		if (obs_data_get_bool(settings, "cbr")) {
-			blog(LOG_WARNING, "%s Deprecated 'cbr' override detected; using CBR",
-			     kLogPrefix);
-			rcStr = "CBR";
-		}
-		cfg.rateControl = ParseRateControl(rcStr);
+		cfg.rateControl = ParseRateControl(obs_data_get_string(settings, "rate_control"));
 		cfg.targetBitrateKbps = obs_data_get_int(settings, "bitrate");
 		cfg.maxBitrateKbps =
 			obs_data_get_int(settings, "max_bitrate");
@@ -612,8 +561,6 @@ void HevcDestroy(void *data)
 			     static_cast<unsigned long long>(ctx->deliveredPackets),
 			     static_cast<unsigned long long>(accepted - ctx->deliveredPackets));
 		}
-		ctx->staging.reset();
-		ctx->backend.reset();
 		delete ctx;
 	} catch (const std::exception &e) {
 		LogCallbackException("HevcDestroy", &e);
@@ -755,7 +702,6 @@ void RegisterHevcEncoder()
 	info.get_defaults = HevcGetDefaults;
 	info.get_properties = HevcGetProperties;
 	info.get_extra_data = HevcGetExtraData;
-	info.get_video_info = HevcGetVideoInfo;
 	info.caps = OBS_ENCODER_CAP_PASS_TEXTURE;
 	obs_register_encoder(&info);
 }

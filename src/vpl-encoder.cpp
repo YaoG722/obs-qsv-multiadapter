@@ -126,42 +126,28 @@ std::vector<AnnexBNal> ParseHevcAnnexBNals(const uint8_t *data, size_t size)
 	return nals;
 }
 
-// Non-throwing RAII guard for VPL internal encode surface.
-// Explicitly checks non-null FrameInterface/Unmap/Release pointers and logs cleanup failures
-// without risking double-unmap or double-release.
+// Different interface addresses can denote the same COM device. Only IUnknown
+// has a canonical address. The common case needs no QueryInterface calls.
+bool SameDevice(const ComPtr<ID3D11Device> &a, const ComPtr<ID3D11Device> &b) noexcept
+{
+	if (!a || !b)
+		return false;
+	if (a.Get() == b.Get())
+		return true;
+	ComPtr<IUnknown> first, second;
+	return SUCCEEDED(a.As(&first)) && SUCCEEDED(b.As(&second)) && first.Get() == second.Get();
+}
+
+// Owns the caller's VPL reference through fill and submission. CopyRawFrame
+// owns the shorter WRITE mapping; CopyStagedTexture owns the source mapping.
 struct ScopedSurfaceGuard {
 	mfxFrameSurface1 *surf = nullptr;
-	bool mapped = false;
 	std::function<void(LogLevel, const char *)> logFn;
-
-	mfxStatus UnmapNow() noexcept
-	{
-		if (!mapped)
-			return MFX_ERR_NONE;
-		mapped = false; // Never attempt a second Unmap on the same mapping.
-		if (!surf || !surf->FrameInterface || !surf->FrameInterface->Unmap) {
-			if (logFn)
-				logFn(LogLevel::Error,
-				      "Surface FrameInterface->Unmap is null during unmap");
-			return MFX_ERR_NULL_PTR;
-		}
-		const mfxStatus st = surf->FrameInterface->Unmap(surf);
-		if (st != MFX_ERR_NONE && logFn) {
-			char buf[128]{};
-			std::snprintf(buf, sizeof(buf),
-				      "FrameInterface->Unmap failed: %s (%d)",
-				      MfxStatusToString(st), static_cast<int>(st));
-			logFn(LogLevel::Error, buf);
-		}
-		return st;
-	}
 
 	mfxStatus ReleaseNow() noexcept
 	{
 		if (!surf)
 			return MFX_ERR_NONE;
-		if (mapped)
-			(void)UnmapNow();
 		mfxFrameSurface1 *s = surf;
 		surf = nullptr; // Clear before calling Release so destructor never double-releases.
 		if (!s->FrameInterface || !s->FrameInterface->Release) {
@@ -1345,6 +1331,11 @@ bool VplEncoder::SyncOldestAndEnqueuePacket(NoProgressBudget &budget,
 				pkt.data.assign(rawPtr, rawPtr + length);
 			}
 			const size_t pktBytes = pkt.data.size();
+			// Injected VPS/SPS/PPS also count against the pending FIFO.
+			if (pktBytes > kMaxPendingPacketBytes - m_pendingBytes) {
+				SetFatal("Encoded packet with parameter sets exceeds pending byte limit", errOut);
+				return false;
+			}
 			m_pendingPackets.push_back(std::move(pkt));
 			m_pendingBytes += pktBytes;
 		} catch (const std::bad_alloc &) {
@@ -1494,10 +1485,6 @@ bool VplEncoder::EncodeStagedFrame(const StagedNv12Texture &frame, EncodedPacket
 bool VplEncoder::EncodeTexture(const SharedNv12Texture &texture, EncodedPacket **outPacket,
 			       bool *receivedPacket, std::string *errOut)
 {
-	if (!texture.sharedHandle || !texture.returnedKey) {
-		SetFatal("OBS supplied an invalid shared texture handle", errOut);
-		return false;
-	}
 	return EncodeFrameInternal(texture.obsPts, nullptr, &texture, nullptr, outPacket, receivedPacket,
 			   errOut);
 }
@@ -1547,13 +1534,9 @@ bool VplEncoder::CopySharedTexture(const SharedNv12Texture &texture, mfxFrameSur
 
 	ComPtr<ID3D11Device> owner;
 	destination->GetDevice(&owner);
-	if (owner.Get() != m_d3dDevice.Get()) {
-		ComPtr<IUnknown> actual, expected;
-		if (FAILED(owner.As(&actual)) || FAILED(m_d3dDevice.As(&expected)) ||
-		    actual.Get() != expected.Get()) {
-			SetFatal("VPL native texture belongs to a different D3D11 device", errOut);
-			return false;
-		}
+	if (!SameDevice(owner, m_d3dDevice)) {
+		SetFatal("VPL native texture belongs to a different D3D11 device", errOut);
+		return false;
 	}
 
 	const UINT width = inputDesc.Width;
@@ -1562,7 +1545,7 @@ bool VplEncoder::CopySharedTexture(const SharedNv12Texture &texture, mfxFrameSur
 	const UINT frameHeight = surf->Info.Height;
 	D3D11_TEXTURE2D_DESC desc{};
 	destination->GetDesc(&desc);
-	if (surf->Data.Locked || surf->Info.CropX || surf->Info.CropY ||
+	if (surf->Data.Locked || surf->Info.FourCC != MFX_FOURCC_NV12 || surf->Info.CropX || surf->Info.CropY ||
 	    desc.ArraySize != 1 || desc.MipLevels != 1 || desc.SampleDesc.Count != 1 ||
 	    desc.Format != DXGI_FORMAT_NV12 || frameWidth < width || frameHeight < height ||
 	    frameWidth > desc.Width || frameHeight > desc.Height ||
@@ -1667,7 +1650,7 @@ bool VplEncoder::CopyStagedTexture(const StagedNv12Texture &input,
 	ComPtr<ID3D11Device> sourceOwner, contextOwner;
 	input.texture->GetDevice(&sourceOwner);
 	input.context->GetDevice(&contextOwner);
-	if (sourceOwner.Get() != contextOwner.Get() ||
+	if (!SameDevice(sourceOwner, contextOwner) ||
 	    input.context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE ||
 	    sourceDesc.Format != DXGI_FORMAT_NV12 || sourceDesc.Width != m_config.width ||
 	    sourceDesc.Height != m_config.height || sourceDesc.MipLevels != 1 ||
@@ -1693,7 +1676,7 @@ bool VplEncoder::CopyStagedTexture(const StagedNv12Texture &input,
 		target->GetDesc(&desc);
 		ComPtr<ID3D11Device> owner;
 		target->GetDevice(&owner);
-		if (owner.Get() != m_d3dDevice.Get()) {
+		if (!SameDevice(owner, m_d3dDevice)) {
 			SetFatal("VPL native upload texture belongs to a different device", errOut);
 			return false;
 		}
@@ -1752,6 +1735,11 @@ bool VplEncoder::EncodeFrameInternal(int64_t obsPts, const RawNv12Frame *rawFram
 		return false;
 	}
 
+	if (texture && (!texture->sharedHandle || !texture->returnedKey)) {
+		SetFatal("OBS supplied an invalid shared texture handle", errOut);
+		return false;
+	}
+
 	if (rawFrame && (!rawFrame->yPlane || !rawFrame->uvPlane ||
 			 rawFrame->yLinesize < m_config.width ||
 			 rawFrame->uvLinesize < m_config.width)) {
@@ -1795,10 +1783,9 @@ bool VplEncoder::EncodeFrameInternal(int64_t obsPts, const RawNv12Frame *rawFram
 			 errOut);
 		return false;
 	}
-	// Step 2: Copy either raw NV12 planes or an OBS shared texture into the VPL surface.
+	// Step 2: Fill the VPL surface using the active input path.
 	mfxFrameSurface1 *surf = surfGuard.surf;
-	if (!surf->FrameInterface || !surf->FrameInterface->Release ||
-	    (rawFrame && (!surf->FrameInterface->Map || !surf->FrameInterface->Unmap))) {
+	if (!surf->FrameInterface || !surf->FrameInterface->Release) {
 		// ReleaseNow() in guard handles null Release safely without crashing.
 		SetFatal("VPL encode surface has incomplete FrameInterface", errOut);
 		return false;
@@ -1852,7 +1839,6 @@ bool VplEncoder::EncodeFrameInternal(int64_t obsPts, const RawNv12Frame *rawFram
 		mfxStatus st = m_ops.encodeAsync(m_session, nullptr, surf, &slot.bs, &syncp);
 
 		if (st == MFX_ERR_NONE) {
-			++m_acceptedFrames;
 			if (syncp == nullptr) {
 				// B3: MFX_ERR_NONE from EncodeFrameAsync MUST provide a valid syncp.
 				SetFatal("MFXVideoENCODE_EncodeFrameAsync returned MFX_ERR_NONE "
@@ -1860,6 +1846,7 @@ bool VplEncoder::EncodeFrameInternal(int64_t obsPts, const RawNv12Frame *rawFram
 					 errOut);
 				return false;
 			}
+			++m_acceptedFrames;
 			// Guard deque push_back so bad_alloc never loses track of in-flight syncp.
 			try {
 				m_inFlightOrder.push_back(slotIdx);
@@ -1875,13 +1862,13 @@ bool VplEncoder::EncodeFrameInternal(int64_t obsPts, const RawNv12Frame *rawFram
 		}
 
 		if (st == MFX_ERR_MORE_DATA) {
-			++m_acceptedFrames;
 			if (syncp != nullptr) {
 				SetFatal("MFXVideoENCODE_EncodeFrameAsync returned MFX_ERR_MORE_DATA "
 					 "with unexpected non-null syncp",
 					 errOut);
 				return false;
 			}
+			++m_acceptedFrames;
 			budget.RecordProgress();
 			break;
 		}
