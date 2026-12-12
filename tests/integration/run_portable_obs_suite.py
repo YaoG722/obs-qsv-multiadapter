@@ -137,12 +137,18 @@ def pick_free_localhost_port() -> int:
         return int(s.getsockname()[1])
 
 
-def loaded_plugin_identity(pid: int) -> dict:
+def loaded_plugin_identity(pid: int, *, expect_loaded: bool = True) -> dict | None:
     result = subprocess.run([
         "powershell", "-NoProfile", "-Command",
-        f"(Get-Process -Id {int(pid)}).Modules | Where-Object ModuleName -eq 'obs-qsv-multiadapter.dll' | Select-Object -ExpandProperty FileName",
+        "$ErrorActionPreference='Stop'; "
+        f"$modules=(Get-Process -Id {int(pid)}).Modules; "
+        "if (-not $modules.Count) {throw 'Process module list unavailable'}; "
+        "$modules | Where-Object ModuleName -eq 'obs-qsv-multiadapter.dll' | Select-Object -ExpandProperty FileName",
     ], check=True, capture_output=True, text=True)
     paths = result.stdout.strip().splitlines()
+    if not expect_loaded:
+        require(not paths, f"Clean control loaded the plugin: {paths}")
+        return None
     require(len(paths) == 1, f"Expected one loaded plugin, got {paths}")
     path = assert_under_sandbox(Path(paths[0]), "loaded plugin")
     return {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
@@ -617,8 +623,13 @@ def run_soak_group(label: str, obs_root: Path, handle_tool: Path, out_dir: Path,
     rows = []
     snap_warm = snap_end = snap_rest15 = None
     saved_files = []
+    obs_log = None
     try:
         ws.connect(proc, profile_name, 30.0)
+        logs = obs_root / "config/obs-studio/logs"
+        obs_log = max(logs.glob("*.txt"), key=lambda p: p.stat().st_mtime)
+        identity = loaded_plugin_identity(proc.pid, expect_loaded=encoder_id == "obs_qsv_ma_hevc_texture")
+        (out_dir / "loaded-plugin.json").write_text(json.dumps(identity, indent=2), encoding="utf-8")
         for c in range(1, cycles + 1):
             for _ in range(5):
                 try:
@@ -649,14 +660,14 @@ def run_soak_group(label: str, obs_root: Path, handle_tool: Path, out_dir: Path,
         ws.close()
     finally:
         ws.close()
-        rc = close_obs_gracefully(proc)
-        disable_ws_config(obs_root)
+        try:
+            rc = close_obs_gracefully(proc)
+        finally:
+            disable_ws_config(obs_root)
+            if obs_log is not None:
+                shutil.copyfile(obs_log, out_dir / "obs.log")
 
     require(rc == 0, f"{label}: OBS exit code {rc} != 0")
-    for cyc, sf in saved_files:
-        verify_mp4(ffmpeg, ffprobe, sf, 4, f"{label}_c{cyc}",
-                   video_codec="h264" if encoder_id == "obs_x264" else "hevc")
-
     csv_path = assert_under_sandbox(csv_path, "csv_path")
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     with csv_path.open("w", newline="", encoding="utf-8") as f:
@@ -687,7 +698,11 @@ def run_soak_group(label: str, obs_root: Path, handle_tool: Path, out_dir: Path,
         "mem_warm_to_end_mb": f"{rows[warmup_c - 1]['private_mb']}->{rows[-1]['private_mb']}->rest15:{m15['private_mb']}",
         "exit_code": rc,
     }
+    (out_dir / "resources.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(f"[SOAK SUMMARY] {json.dumps(summary, ensure_ascii=False)}")
+    for cyc, sf in saved_files:
+        verify_mp4(ffmpeg, ffprobe, sf, 4, f"{label}_c{cyc}",
+                   video_codec="h264" if encoder_id == "obs_x264" else "hevc")
     return summary
 
 

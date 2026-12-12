@@ -58,12 +58,12 @@ Run from `_sandbox/obs-portable/bin/64bit/` (or `_sandbox/obs-clean/bin/64bit/` 
 ```powershell
 python tests\integration\run_portable_obs_suite.py --mode e2e --out-dir _sandbox/test-out/same
 python tests\integration\run_portable_obs_suite.py --mode e2e --adapter-key <persistent-key> --out-dir _sandbox/test-out/cross
-python tests\integration\run_portable_obs_suite.py --mode b1-soak50 --cycles 52
+python tests\integration\run_portable_obs_suite.py --mode b1-soak50 --cycles 52 --adapter-key <persistent-key>
 python tests\integration\run_portable_obs_suite.py --mode qsv11-normal --cycles 8
 python tests\integration\run_portable_obs_suite.py --mode clean-manual-gui --cycles 7
 ```
 - `--mode e2e`: Hybrid MP4 Recording, 4-track Replay Buffer, shared-encoder concurrency, 15s dynamic-source 60fps smoke (`outputSkippedFrames == 0`), and `ffprobe`/`ffmpeg -xerror` verification.
-- `--mode b1-soak50`: Clean-room 52-cycle comparison between pristine `_sandbox/obs-clean/` (`obs_x264`, zero plugin) and `_sandbox/obs-portable/` (the selected `obs_qsv_ma_hevc_texture` GPU) with per-cycle CSVs, per-object-type handle diffs, and primary acceptance checked after equal `+15s` rest.
+- `--mode b1-soak50`: Clean-room 52-cycle comparison between pristine `_sandbox/obs-clean/` (`obs_x264`, zero plugin) and `_sandbox/obs-portable/` (the selected `obs_qsv_ma_hevc_texture` GPU) with per-cycle CSVs, per-object-type handle diffs, and equal `+15s` rest. Each group saves the OBS log through exit, both idle endpoints in `resources.json`, and `loaded-plugin.json` (null after checking the clean process). For the cross-adapter comparison, supply the target key and verify the bound GPU and input mode in the log. The numerical handle gate covers handles only. Use the recorded private bytes, thread samples and exit diagnostics to judge the remaining resource criteria.
 - `--mode qsv11-normal`: Normal-interval check (`2.5s` active + `2.0s` stop rest + `+15s` final rest) on pristine `_sandbox/obs-clean/` using official `obs_qsv11_hevc`.
 - `--mode clean-manual-gui`: Launches pristine `_sandbox/obs-clean/` with `obs-websocket` explicitly **disabled** (`server_enabled=false`), zero plugins/scripts, and samples per-object-type handles across manual native GUI Replay Buffer clicks.
 
