@@ -66,13 +66,15 @@ def wait_for_replay_log(log, initial_stops, timeout=15):
 def run(args):
     require(ctypes.windll.shell32.IsUserAnAdmin(), "Run this collector from an elevated terminal")
     root = obs_helpers.assert_portable_obs_root(args.obs_root.resolve())
-    output = args.output.resolve()
+    output = obs_helpers.assert_under_sandbox(args.output, "output")
+    require(not args.candidate or args.group == "B", "--candidate applies to group B only")
     output.mkdir(parents=True, exist_ok=False)
     cfg = root / "config/obs-studio"
     profile = cfg / "basic/profiles" / args.profile
     settings = json.loads((profile / "recordEncoder.json").read_text(encoding="utf-8"))
     basic = (profile / "basic.ini").read_text(encoding="utf-8-sig")
-    expected_encoder = "obs_qsv11_hevc" if args.group == "A" else "obs_qsv_ma_stage_trial"
+    expected_encoder = "obs_qsv11_hevc" if args.group == "A" else (
+        "obs_qsv_ma_hevc_texture" if args.candidate else "obs_qsv_ma_stage_trial")
     require(re.search(rf"(?m)^RecEncoder={re.escape(expected_encoder)}$", basic) is not None,
             f"Profile must select {expected_encoder}")
     require("RecRB=true" in basic and "RecRBTime=18000" in basic and "RecRBSize=9999" in basic,
@@ -107,7 +109,7 @@ def run(args):
     }, indent=2), encoding="utf-8")
 
     env = os.environ.copy()
-    if args.group == "B":
+    if args.group == "B" and not args.candidate:
         env.update({
             "STAGE_SCHEDULE": "fixed",
             "STAGE_ORDER": "00",
@@ -162,7 +164,7 @@ def run(args):
         require("Hardware-Accelerated GPU Scheduling enabled" in text, "HAGS was not enabled")
         require("Intel(R) Arc(TM) B580 Graphics" in text, "OBS render adapter is not the B580")
         if args.group == "B":
-            require("obs_qsv_ma_stage_trial" in text, "The cross-adapter trial encoder was not registered")
+            require(expected_encoder in text, f"Missing encoder registration: {expected_encoder}")
 
         initial_stops = text.count("==== Replay Buffer Stop")
         ws.call("StartReplayBuffer")
@@ -172,8 +174,13 @@ def run(args):
         if args.group == "A":
             require(re.search(r"surf:\s+Texture", text) is not None, "Official QSV did not select texture input")
         else:
-            require("Intel(R) UHD Graphics 770" in text and "input=NV12 texture" in text,
-                    "The bridge did not report UHD 770 texture-input encoding")
+            if args.candidate:
+                require(any("Ready on 'Intel(R) UHD Graphics 770" in line and
+                            "input=cross-adapter staging" in line for line in text.splitlines()),
+                        "Candidate did not bind UHD 770 with cross-adapter staging")
+            else:
+                require("Intel(R) UHD Graphics 770" in text and "input=NV12 texture" in text,
+                        "The bridge did not report UHD 770 texture-input encoding")
             require("Negotiated HEVC params" in text and "RC=ICQ" in text,
                     "Could not confirm the negotiated bridge encoder parameters")
 
@@ -236,6 +243,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--profile", required=True)
     parser.add_argument("--plugin-sha256", default="")
+    parser.add_argument("--candidate", action="store_true",
+                        help="Group B uses the production HEVC texture entry without trial instrumentation")
     parser.add_argument("--duration-seconds", type=int, default=0,
                         help="Optional bounded preflight. Omit for manual Time Spy capture.")
     run(parser.parse_args())
