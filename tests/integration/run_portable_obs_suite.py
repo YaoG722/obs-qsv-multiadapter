@@ -630,24 +630,40 @@ def run_soak_group(label: str, obs_root: Path, handle_tool: Path, out_dir: Path,
         obs_log = max(logs.glob("*.txt"), key=lambda p: p.stat().st_mtime)
         identity = loaded_plugin_identity(proc.pid, expect_loaded=encoder_id == "obs_qsv_ma_hevc_texture")
         (out_dir / "loaded-plugin.json").write_text(json.dumps(identity, indent=2), encoding="utf-8")
+        trace = out_dir / "requests.jsonl"
+        retries = 0
+
+        def record(event, **details):
+            with trace.open("a", encoding="utf-8") as stream:
+                print(json.dumps(dict(time=datetime.now().isoformat(timespec="milliseconds"),
+                                      cycle=c, event=event, **details)), file=stream)
+
         for c in range(1, cycles + 1):
-            for _ in range(5):
+            for attempt in range(1, 6):
+                record("StartReplayBuffer", attempt=attempt)
                 try:
                     ws.call("StartReplayBuffer")
                     break
-                except RuntimeError:
+                except RuntimeError as exc:
+                    record("start_failed", attempt=attempt, error=str(exc))
+                    if attempt == 5:
+                        raise
+                    retries += 1
                     time.sleep(0.15)
             wait_rb_state(ws, True, 30.0)
+            record("active")
             if save_every > 0 and (c == 1 or c % save_every == 0 or c == cycles):
                 time.sleep(max(1.3, active_s))
                 bf = set(out_dir.glob("*.mp4"))
                 ws.call("SaveReplayBuffer")
                 sf = wait_new_mp4(out_dir, bf, 20.0)
                 saved_files.append((c, sf))
+                record("file_stable", name=sf.name)
             else:
                 time.sleep(active_s)
             ws.call("StopReplayBuffer")
             wait_rb_state(ws, False, 30.0)
+            record("inactive")
             time.sleep(rest_between_s)
             m = sample_process_metrics(proc.pid)
             rows.append({"cycle": c, "handles": m["handles"], "threads": m["threads"], "private_mb": m["private_mb"]})
@@ -682,6 +698,7 @@ def run_soak_group(label: str, obs_root: Path, handle_tool: Path, out_dir: Path,
         "label": label,
         "cycles": cycles,
         "warmup": warmup_c,
+        "start_retries": retries,
         "h_warm": snap_warm["total"],
         "h_end": snap_end["total"],
         "h_rest5": m5["handles"],
