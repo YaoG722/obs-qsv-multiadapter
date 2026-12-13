@@ -85,7 +85,13 @@ if(NOT OBS_QSV_MA_BACKEND_ONLY)
     "#define OBS_DATA_PATH \"data\"\n"
   )
 
+  set(QSV_MA_REVISION "local" CACHE STRING "Commit hash for a clean build")
+  if(NOT QSV_MA_REVISION STREQUAL "local" AND NOT QSV_MA_REVISION MATCHES "^[0-9a-f]+$")
+    message(FATAL_ERROR "Use a hexadecimal commit ID or local")
+  endif()
+  configure_file(src/version.rc.in generated/version.rc @ONLY)
   add_library(obs-qsv-multiadapter MODULE
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/version.rc"
     src/plugin-main.cpp
     src/obs-hevc-encoder.cpp
   )
@@ -95,6 +101,8 @@ if(NOT OBS_QSV_MA_BACKEND_ONLY)
     "${CMAKE_CURRENT_BINARY_DIR}/generated"
   )
   target_compile_definitions(obs-qsv-multiadapter PRIVATE
+    QSV_MA_VERSION="${PROJECT_VERSION}"
+    QSV_MA_REVISION="${QSV_MA_REVISION}"
     NOMINMAX
     WIN32_LEAN_AND_MEAN
     _CRT_SECURE_NO_WARNINGS

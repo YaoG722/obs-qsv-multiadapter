@@ -717,6 +717,27 @@ bool VplEncoder::NegotiateAndInitEncoder(const EncoderConfig &config, std::strin
 		return static_cast<mfxU16>(clamped);
 	}();
 
+	std::ostringstream request;
+	request << "HEVC request: " << config.width << "x" << config.height
+		<< " @" << config.fpsNum << "/" << config.fpsDen
+		<< ", profile=" << config.profile << ", TU=" << config.targetUsage
+		<< ", GOP=" << gopPicSize << ", B=" << config.bframes
+		<< ", AsyncDepth=" << reqAsyncDepth << ", LookAheadDepth=" << reqLaDepth
+		<< ", LowPower=" << LowPowerToString(reqLowPower)
+		<< (config.lowPower == LowPowerMode::Auto ? " (auto)" : "")
+		<< ", RC=" << RateControlToString(reqRateControl);
+	if (bitrateMode) {
+		request << ", targetKbps=" << config.targetBitrateKbps;
+		if (reqRateControl == MFX_RATECONTROL_VBR)
+			request << ", maxKbps=" << config.maxBitrateKbps;
+	} else if (reqRateControl == MFX_RATECONTROL_ICQ)
+		request << ", ICQ=" << config.icqQuality;
+	else
+		request << ", QP=" << config.cqp;
+	Log(LogLevel::Info, request.str());
+	if (config.rateControl == RateControlMode::VBR && config.maxBitrateKbps < config.targetBitrateKbps)
+		Log(LogLevel::Warning, "VBR maximum below target, requesting target as maximum");
+
 	struct AttemptSpec {
 		mfxU16 lowPower;
 		mfxU16 lookAheadDepth;
@@ -942,6 +963,10 @@ bool VplEncoder::NegotiateAndInitEncoder(const EncoderConfig &config, std::strin
 			break;
 		}
 
+		if (qSt > 0 || iSt > 0)
+			Log(LogLevel::Warning, "HEVC status (" + std::string(attempt.label) +
+						       "): Query=" + std::to_string(qSt) +
+						       ", Init=" + std::to_string(iSt));
 		m_encodeInitialized = true;
 		usedAttempt = attempt;
 		initialized = true;
@@ -1032,12 +1057,14 @@ bool VplEncoder::NegotiateAndInitEncoder(const EncoderConfig &config, std::strin
 	m_negotiated.initialSlotBytes = initialSlotBytes;
 
 	std::ostringstream logOss;
-	logOss << "Negotiated HEVC params: " << config.width << "x" << config.height << " @"
-	       << config.fpsNum << "/" << config.fpsDen
+	const auto &info = actual.mfx.FrameInfo;
+	logOss << "Negotiated HEVC params: crop=" << info.CropW << "x" << info.CropH << " @"
+	       << info.FrameRateExtN << "/" << info.FrameRateExtD
+	       << ", profile=" << actual.mfx.CodecProfile
 	       << ", RC=" << RateControlToString(actual.mfx.RateControlMethod)
 	       << ", TU=" << actual.mfx.TargetUsage
 	       << ", LowPower=" << LowPowerToString(actual.mfx.LowPower)
-	       << ", AsyncDepth=" << m_negotiated.asyncDepth
+	       << ", AsyncDepth=" << actual.AsyncDepth
 	       << ", LookAheadDepth=" << actualCo2.LookAheadDepth
 	       << ", GopPicSize=" << actual.mfx.GopPicSize
 	       << ", GopRefDist=" << actual.mfx.GopRefDist
@@ -1047,9 +1074,20 @@ bool VplEncoder::NegotiateAndInitEncoder(const EncoderConfig &config, std::strin
 	       << ",cp=" << actualVsi.ColourPrimaries
 	       << ",tc=" << actualVsi.TransferCharacteristics
 	       << ",mc=" << actualVsi.MatrixCoefficients << ")"
-	       << ", BufferSizeInKB=" << actual.mfx.BufferSizeInKB
-	       << ", BRCParamMultiplier=" << mult
-	       << ", initialSlotBytes=" << initialSlotBytes;
+	       << ", BRefType=" << actualCo2.BRefType;
+	// Rate-control fields share storage. Only interpret the active union members.
+	const uint32_t scale = mult;
+	if (bitrateMode) {
+		logOss << ", targetKbps=" << actual.mfx.TargetKbps * scale;
+		if (reqRateControl == MFX_RATECONTROL_VBR)
+			logOss << ", maxKbps=" << actual.mfx.MaxKbps * scale;
+		logOss << ", initialDelayKB=" << actual.mfx.InitialDelayInKB * scale;
+	} else if (reqRateControl == MFX_RATECONTROL_ICQ)
+		logOss << ", ICQ=" << actual.mfx.ICQQuality;
+	else
+		logOss << ", QP(I/P/B)=" << actual.mfx.QPI << "/" << actual.mfx.QPP << "/" << actual.mfx.QPB;
+	logOss << ", bufferKB=" << actual.mfx.BufferSizeInKB * scale
+	       << ", BRCParamMultiplier=" << mult << ", initialSlotBytes=" << initialSlotBytes;
 	Log(LogLevel::Info, logOss.str());
 
 	const uint32_t poolSize = std::max<uint32_t>(4u, static_cast<uint32_t>(m_negotiated.asyncDepth));
