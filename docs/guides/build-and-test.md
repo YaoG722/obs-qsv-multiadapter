@@ -37,7 +37,7 @@ For Hybrid MP4 and four-track native replay, verify a recording and a saved repl
 
 ### Build local review assets
 
-Use Python 3.10+ and Git in an x64 Visual Studio developer PowerShell. Place the official OBS Studio 33.0.3 x64 Windows ZIP contents under `_sandbox/obs-clean`. The script verifies obs.dll by SHA-256. Run from a clean checkout with the two local Git repositories above, or from a fresh extraction of the companion source ZIP.
+Use Python 3.10+ and Git in an x64 Visual Studio developer PowerShell. Extract the complete [OBS Studio 33.0.3 Windows x64 ZIP](https://github.com/obsproject/obs-studio/releases/tag/33.0.3) including `core` under `_sandbox/obs-clean`. Keep `core` beside `bin` and `data` in any Portable copy. It contains built-in modules such as obs-x264 and the streaming services. The script verifies obs.dll by SHA-256. Run from a clean checkout with the two local Git repositories above, or from a fresh extraction of the companion source ZIP.
 
 ```powershell
 chcp 65001

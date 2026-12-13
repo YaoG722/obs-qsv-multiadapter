@@ -1,24 +1,17 @@
-# 项目文档
+# 文档与研究索引
 
-## 快速使用
+[English home](../README.md) · [中文首页](../README.zh-CN.md) · [Recording guide](guides/recording.md) · [录制与回放指南](guides/recording.zh-CN.md)
 
-本插件让 OBS 保持当前渲染 GPU，同时指定另一张 Intel GPU 或同卡执行 HEVC 编码。0.1.0 正在审查，尚未发布。建议先在 Windows x64 的 OBS 33.0.3 便携副本试用。关闭 OBS，把构建得到的整个 obs-qsv-multiadapter 文件夹放到便携根目录的 plugins 下，确保 DLL 与 data 同级。
+## 开发与验证
 
-在「设置 → 高级」使用 NV12、8 位 SDR，在「输出 → 高级 → 录制」选择“标准”和 **QuickSync HEVC（可指定 GPU）**，按型号和 PCI 地址选择“编码 GPU”。应用后重开核对，先短录并播放，再试回放。若启动失败，检查 OBS 日志中的 obs-qsv-ma、设备选择和视频格式，先关闭输出缩放排查。卸载前切回官方编码器，退出 OBS 后移走本插件目录即可。
+- [构建、测试和打包](guides/build-and-test.md) · [真实 OBS 集成测试](../tests/integration/README.md)
+- [HEVC 编码架构](architecture.md) · [OBS 配置、VPL 参数和码流验证](guides/encoder-settings.md) · [码率控制与同源画质比较](guides/rate-control.md)
+- 正式规格涵盖[设备选择](../openspec/specs/adapter-selection/spec.md)、[OBS 集成](../openspec/specs/obs-plugin-integration/spec.md)和 [VPL HEVC 编码](../openspec/specs/vpl-hevc-encoding/spec.md)。另见[规格变更与归档](../openspec/changes/)和[贡献指南](../CONTRIBUTING.md)。
 
-目前只支持 HEVC Main。同卡走 GPU 复制，跨卡有回读上传成本。实际验证以 B580 渲染、B580 或 UHD 770 编码为主。换卡后同一 ICQ 可能产生不同文件大小。详见[参数映射与协商](guides/encoder-settings.md)。
+## 设计决策与验证记录
 
-正式规格已包含统一入口和跨卡交付，见 [PR #6 归档](../openspec/changes/archive/2026-12-13-integrate-cross-adapter-staging/tasks.md)。
-
-| 我想了解 | 从这里开始 |
-|---|---|
-| 选一张 Intel GPU 后，谁交付像素、谁持有 surface、谁交付包？ | [当前编码架构](architecture.md)，再查 [adapter-selection](../openspec/specs/adapter-selection/spec.md)、[OBS 集成](../openspec/specs/obs-plugin-integration/spec.md) 和 [VPL HEVC 契约](../openspec/specs/vpl-hevc-encoding/spec.md)。 |
-| 如何构建、配置 Portable、确认实际加载的路径？ | [构建与隔离验证](guides/build-and-test.md) 和[集成工具用法](../tests/integration/README.md)。 |
-| 为什么换卡后文件变大，9999 MiB 能保留多久？ | [码率控制、同源画质比较与回放容量](guides/rate-control.md)。 |
-| 为什么选择这套实现？ | [独立插件、物理身份和资源寿命](adr/0001-vpl-device-binding.md)；[同卡 Texture 与内部表面](adr/0002-texture-delivery.md)；[跨卡 Staging 的工程化方向](adr/0003-cross-adapter-staging.md)、[统一 HEVC 入口](adr/0004-hevc-entry.md)。 |
-| 下一个正式行为如何讨论、实现与验收？ | [活动 Change 与历次归档](../openspec/changes/)。长期技术候选见 [Issue #3](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3)。 |
-| 已验收基线经过哪些验证，还有哪些边界？ | [单入口跨卡候选](research/cross-adapter/production-candidate.md)记录代码边界、启动交叉、布局、完整 Mover、产物身份、52 轮资源对照、Time Spy、日常使用及证据边界。 |
-| 工程复审曾建议保留 Raw，今天还适用吗？ | [统一入口决策与历史配置影响](adr/0004-hevc-entry.md)重新审视报告 09、10 当时的兼容建议。历史 Raw 功能、P1 原件和后端平面输入仍可独立查阅。 |
+- [设备绑定](adr/0001-vpl-device-binding.md) · [同卡纹理](adr/0002-texture-delivery.md) · [跨卡 Staging](adr/0003-cross-adapter-staging.md) · [统一 HEVC 入口与旧配置](adr/0004-hevc-entry.md)
+- [生产候选验证](research/cross-adapter/production-candidate.md)记录硬件、驱动、回放、资源占用、游戏测试和已知限制。[PR #6 验收记录](../openspec/changes/archive/2026-12-13-integrate-cross-adapter-staging/tasks.md) · [后续研究方向](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3)
 
 ## 按问题查研究原件
 
@@ -30,5 +23,3 @@
 | 跨卡交付 | [09 Staging 实验记录](research/cross-adapter/09-cross-adapter-delivery.md)按实验顺序保留失败调度、目标上传、启动交叉、同源 ICQ、回放和复现方法；[10 工程复审](research/cross-adapter/10-staging-baseline-review.md)解释证据能支持哪些设计判断。 |
 
 报告号用于识别既有引用。后续研究放入相应主题，用问题或实验命名；新的结论可链接原实验的修正依据。文档维护分工见 [AGENTS.md](../AGENTS.md)。
-
-报告 04 将 Grill Me 列作重要取舍的可选讨论方式。本机对应的 `grilling` 技能按依赖分轮澄清决策；讨论结束后，由 ADR 记录有长期影响的选择及其状态，由 OpenSpec Change 描述拟改变的契约和验收。历史补录以可查的报告、归档和代码为据。
