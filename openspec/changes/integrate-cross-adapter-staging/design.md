@@ -1,4 +1,4 @@
-# 设计草案 · 跨卡 Staging
+# 设计 · 跨卡 Staging
 
 ## Context
 

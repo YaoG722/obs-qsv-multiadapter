@@ -1,6 +1,6 @@
 # 一帧 HEVC 视频怎样经过插件
 
-本文描述 PR #6 工作分支的工程候选。main 的已验收同卡实现及历史 Raw 入口仍可由报告 05–08 和归档规格查阅。OBS 负责捕获、合成、色彩转换、输出与回放。插件负责选择物理编码 GPU、把输入交给它、向 OBS 返回 HEVC 包。候选使用唯一入口 `obs_qsv_ma_hevc_texture`，按实例的实际源、目标 LUID 决定交付。[入口决策](adr/0004-hevc-entry.md) · [候选验证](research/cross-adapter/production-candidate.md)
+本文描述 PR #6 已验收、待合并的生产基线 `34ed8af`。main 的已验收同卡实现及历史 Raw 入口仍可由报告 05–08 和归档规格查阅。OBS 负责捕获、合成、色彩转换、输出与回放。插件负责选择物理编码 GPU、把输入交给它、向 OBS 返回 HEVC 包。候选使用唯一入口 `obs_qsv_ma_hevc_texture`，按实例的实际源、目标 LUID 决定交付。[入口决策](adr/0004-hevc-entry.md) · [候选验证](research/cross-adapter/production-candidate.md)
 
 | 输入与可用范围 | 谁持有像素，何时可复用 |
 |---|---|
