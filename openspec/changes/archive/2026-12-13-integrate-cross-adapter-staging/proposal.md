@@ -2,12 +2,12 @@
 
 ## Why
 
-当 OBS 用 B580 渲染时，维护者需要将 HEVC 编码交给显式选择的 UHD 770，同时可靠地录制和保存回放。独立源端 Staging 已通过动态内容、一次完整图形负载配对和短前端事件重启验证，值得收敛为可持续开发的首个实现。[研究复审](../../../docs/research/cross-adapter/10-staging-baseline-review.md)
+当 OBS 用 B580 渲染时，维护者需要将 HEVC 编码交给显式选择的 UHD 770，同时可靠地录制和保存回放。独立源端 Staging 已通过动态内容、一次完整图形负载配对和短前端事件重启验证，值得收敛为可持续开发的首个实现。[研究复审](../../../../docs/research/cross-adapter/10-staging-baseline-review.md)
 
 ## What Changes
 
 - 扩展现有 HEVC texture ID，在已验证的跨卡 NV12 布局上支持所选编码设备，同卡继续走原生 GPU 复制。
-- **BREAKING · 维护者已确认**：只注册 `obs_qsv_ma_hevc_texture`；现有 texture 配置继续解析显式设备键，直接更新有用的旧隔离配置和工具，清理废弃配置。保留后端独立 NV12 平面输入与历史实验。[入口取舍与配置证据](../../../docs/adr/0004-hevc-entry.md)
+- **BREAKING · 维护者已确认**：只注册 `obs_qsv_ma_hevc_texture`；现有 texture 配置继续解析显式设备键，直接更新有用的旧隔离配置和工具，清理废弃配置。保留后端独立 NV12 平面输入与历史实验。[入口取舍与配置证据](../../../../docs/adr/0004-hevc-entry.md)
 - 将一次回调延后的帧、key 交接、输出停止及重建纳入隔离验收，建立冷启动到首包的可复核记录。保留研究补丁与冻结产物作为对照。
 
 ## Capabilities

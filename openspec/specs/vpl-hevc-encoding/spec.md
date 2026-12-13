@@ -2,7 +2,7 @@
 
 ## Purpose
 
-定义独立多适配器 Intel QSV HEVC SDR NV12 普通帧编码器的行为契约，涵盖 OBS 对齐参数默认行为、`LowPower` 与前瞻有界协商、码流头与时间戳正确性、动态码流缓冲、OBS 原生停止与异常清理契约及无泄漏生命周期。
+定义独立多适配器 Intel QSV HEVC SDR NV12 纹理编码器的行为契约，涵盖 OBS 对齐参数默认行为、`LowPower` 与前瞻有界协商、码流头与时间戳正确性、动态码流缓冲、OBS 原生停止与异常清理契约及无泄漏生命周期。
 
 ## Requirements
 
@@ -51,15 +51,15 @@
 - **THEN** 编码器 MUST 无条件设置 `IdrInterval=1` 保证周期性 IDR 关键帧；当 `repeat_headers=true` 时启用参数集重复并逐一检查每个 IDR 是否缺失 `VPS`/`SPS`/`PPS`，仅补齐缺失的参数集（保持 `AUD -> VPS -> SPS -> PPS` 顺序且不重复已有参数集），使解码器可从第 2/3 个 IDR 独立起播解码
 
 ### Requirement: Separate steady-state delivery, standalone EOS drain, and OBS stop semantics
-系统 SHALL 遵循 OBS 原生编码器接口契约：单次 `encode` 回调必须接收当次输入帧（或明确报错返回 `false`）并交付至多 1 个拥有独立有效生命周期的输出包；持续编码期间通过有界 FIFO 队列保证不丢弃已完成包，不声称在 OBS `void destroy` 中向输出交付尾部未吐出包。
+系统 SHALL 在一次成功的 OBS 输入回调中接收当次输入并交付至多一个具备独立有效生命周期的包。接收入跨卡源槽的帧可在下一次回调提交给 VPL。持续编码期间 MUST 保持输入 PTS 及有界 FIFO 内的已完成包；失败回调返回 false。OBS destroy 只负责回收资源。
 
 #### Scenario: Steady-state encoding delivers queued packets without skipping input
-- **WHEN** 某次 `encode` 回调期间硬件先完成前序异步包或本次提交返回 `MFX_ERR_MORE_DATA`，但内部有界待发队列已有已完成包
-- **THEN** 编码器 MUST 照常接收当次输入帧（不得为吐队列跳过输入）并返回队首包，且包数据指针在 OBS 消费完成前保持有效；仅在无任何可交付包时返回 `true` 且 `*received_packet = false`
+- **WHEN** 硬件先完成前序异步任务，或提交返回 `MFX_ERR_MORE_DATA`，而待发队列已有已完成包
+- **THEN** 成功的回调 MUST 接收当次输入并交付队首包，其数据在 OBS 消费前有效；无可交付包时返回成功并置 `received_packet=false`
 
 #### Scenario: Standalone backend EOS drain vs OBS native destroy stop
-- **WHEN** 独立后端测试显式触发 EOS 排空，或 OBS 正常停止录制/回放断开输入后调用 `destroy`
-- **THEN** 独立后端 EOS MUST 完整排空输出全部缓冲帧；OBS `destroy` MUST 干净排空并释放所有 VPL 与 D3D11 资源（与原生 `obs-qsv11` 停止语义一致，不修改 `libobs` 也不声称由 `destroy` 发送尾包）
+- **WHEN** 独立后端显式触发 EOS，或 OBS 在最后一个共享输出停止后销毁实例
+- **THEN** 独立 EOS MUST 排空已提交数据并交付尾包；OBS destroy MUST 回收全部 VPL 与 D3D 资源，分别记录尚在源槽的输入和已受理未交付的帧，两者都不得进入新实例或由 destroy 尝试补交；fatal 沿既有错误清理契约处理
 
 ### Requirement: Size and dynamically grow bitstream buffers safely
 系统 SHALL 基于运行时回读的 `BufferSizeInKB` 与 `BRCParamMultiplier` 计算初始码流缓冲容量，仅在输入未被接收且对应任务槽未处于在途执行状态时按需扩容重试，并校验整数范围与内存分配结果。

@@ -27,7 +27,7 @@ Built OBS 33 plugin package is staged under the selected build directory, for ex
 
 ## Check a Portable recording
 
-Use Settings → Output → Advanced → Recording. The PR #6 candidate provides one multi-adapter HEVC encoder under `obs_qsv_ma_hevc_texture`. Select the intended Intel GPU, NV12, 8-bit SDR and either the output size or GPU rescaling. An initial unset selection uses the identified HEVC-capable render GPU. A saved selection is resolved explicitly. Inspect the selected device and rate-control mode after saving and reopening the profile. The frozen main and research builds retain their historical entries for reproducing the corresponding experiments.
+Use Settings → Output → Advanced → Recording. The plugin provides one multi-adapter HEVC encoder under `obs_qsv_ma_hevc_texture`. Select the intended Intel GPU, NV12, 8-bit SDR and either the output size or GPU rescaling. An initial unset selection uses the identified HEVC-capable render GPU. A saved selection is resolved explicitly. Inspect the selected device and rate-control mode after saving and reopening the profile. Earlier frozen builds retain their historical entries for reproducing the corresponding experiments.
 
 Confirm the loaded module path and DLL SHA-256 against the build under test. In the OBS log check the actual input mode, selected target, render adapter, binding result and negotiated parameters. A process can find an older plugin in another directory. The experimental cross-adapter DLL has its own build procedure and encoder identity. [Cross-adapter reproduction](../research/cross-adapter/09-cross-adapter-delivery.md)
 

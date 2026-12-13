@@ -1,6 +1,6 @@
 # ADR 0004 · 首个跨卡版本的 OBS HEVC 入口
 
-维护者于 2026-12-12 确认采用。首个跨卡版本仅注册 `obs_qsv_ma_hevc_texture`，用户在同一入口选择 GPU。生产实施与验证由 [PR #6](https://github.com/YaoG722/obs-qsv-multiadapter/pull/6) 跟踪。本文修订了初稿中将历史测试配置迁移列为专门验收的建议。
+维护者于 2026-12-12 确认采用。首个跨卡版本仅注册 `obs_qsv_ma_hevc_texture`，用户在同一入口选择 GPU。生产实施与验证记录见 [PR #6](https://github.com/YaoG722/obs-qsv-multiadapter/pull/6)。本文修订了初稿中将历史测试配置迁移列为专门验收的建议。
 
 ## Raw 解决过什么问题
 

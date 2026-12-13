@@ -1,6 +1,6 @@
 # 统一 HEVC 入口与跨卡 Staging 生产基线 · 2026-12-13
 
-维护者于 2026-12-13 接受首个可靠生产基线 `34ed8af435d6be9f38a8d0610558fb1c784fe96b`（下称 `34ed8af`），待合并。Release DLL SHA-256 `E7615B13F47F0517C067784A9F42166A06EB3F84FBD4A43B144A1737561758F9`。本机目录为 `_sandbox/baseline-review/candidate-34ed8af/obs-qsv-multiadapter/`。见[验收结论](#验收结论)、[最终候选复核](#最终候选复核)及后续实测。下列首次工程验证及启动准备交叉保留当时的构建身份。
+维护者于 2026-12-13 接受首个可靠生产基线 `34ed8af435d6be9f38a8d0610558fb1c784fe96b`（下称 `34ed8af`），由 PR #6 合入 main。Release DLL SHA-256 `E7615B13F47F0517C067784A9F42166A06EB3F84FBD4A43B144A1737561758F9`。本机目录为 `_sandbox/baseline-review/candidate-34ed8af/obs-qsv-multiadapter/`。见[验收结论](#验收结论)、[最终候选复核](#最终候选复核)及后续实测。下列首次工程验证及启动准备交叉保留当时的构建身份。
 
 ## 首次工程候选
 
@@ -86,7 +86,7 @@
 | 完整 Mover v2.21.1 | 与上文相同的 1440p60、ICQ 28、四轨、18000 秒 / 9999 MiB 配置；两次实际保存、移动、停止并重启，脚本两次确认 active，无重试。两文件 29,947,419 和 38,801,345 字节，606 和 786 个视频包，四轨完整解码、时间戳和动态标记通过。三次 create 至首包为 291 / 269 / 271 ms，均为 PTS 0 关键帧；每实例 source_tail=1、backend_tail=6。`mover.log`、`mover/`。 |
 | 资源工具短测 | 干净 x264 与 B580 → UHD 各两轮，每轮保存；四个文件通过解码。工具按进程检查模块，干净组结果为 null，插件组记录加载路径与 SHA-256。两组均正常退出。原件 `resources/{clean,cross}/` 含退出日志、身份与等时静置数据，逐轮 CSV 在其上一级。 |
 
-两轮短测在第一轮与第二轮各静置 15 秒，干净组句柄 1876→1872、私有内存 260.0→260.0 MiB；跨卡组 1893→1890、279.7→280.2 MiB。该工具检查仅有一个测量间隔。独立 Mover 进程三次实例前后的 +15 秒样本为 1912→1916 句柄、505.4→535.4 MiB。退出时干净 x264 报告 2、跨卡短测及 Mover 各报告 1。OBS 输出的是 bmem 分配与释放的净计数，无法标识调用栈、字节数或 COM 对象；干净进程也可产生非零值。后续 52 轮对照及归因限制见下节。若发现候选独有的持续增量，再按资源类型归因。之后由维护者验收托盘游戏/显示捕获、较大回放移动与再次保存，按实际表现协调性能配对。本轮没有候选游戏或 Time Spy 分数。[OBS 退出日志](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/frontend/obs-main.cpp#L1104) · [bmem 计数](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/libobs/util/bmem.c#L99-L150) · [验收任务](../../../openspec/changes/integrate-cross-adapter-staging/tasks.md)
+两轮短测在第一轮与第二轮各静置 15 秒，干净组句柄 1876→1872、私有内存 260.0→260.0 MiB；跨卡组 1893→1890、279.7→280.2 MiB。该工具检查仅有一个测量间隔。独立 Mover 进程三次实例前后的 +15 秒样本为 1912→1916 句柄、505.4→535.4 MiB。退出时干净 x264 报告 2、跨卡短测及 Mover 各报告 1。OBS 输出的是 bmem 分配与释放的净计数，无法标识调用栈、字节数或 COM 对象；干净进程也可产生非零值。后续 52 轮对照及归因限制见下节。若发现候选独有的持续增量，再按资源类型归因。之后由维护者验收托盘游戏/显示捕获、较大回放移动与再次保存，按实际表现协调性能配对。本轮没有候选游戏或 Time Spy 分数。[OBS 退出日志](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/frontend/obs-main.cpp#L1104) · [bmem 计数](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/libobs/util/bmem.c#L99-L150) · [验收任务](../../../openspec\changes\archive\2026-12-13-integrate-cross-adapter-staging/tasks.md)
 
 复现首次候选准备开关交叉时，以 `0d4f4b9` 为生产源码基点，并取本分支保存的实验补丁与脚本。补丁以仓库 LF 内容核对可应用。首次候选四组 Portable 的 20 份文件、同 DLL 的准备交叉以及报告 09 的 Time Spy 研究件均保留原归属。
 
@@ -155,7 +155,7 @@ A 在 GT2 重复尝试挂钩但未成功，之后的成功发生在 CPU 测试�
 
 ## 验收结论
 
-维护者接受 Windows x64、OBS 33.0.3、HEVC Main 8-bit SDR NV12 下的同卡与跨卡实现。重点使用场景为 B580 渲染、UHD 770 编码的 1440p60 回放。52 轮资源对照、同期 GT1、实际游戏及补测的显示器捕获共同支持本次决定。GT2 无共同捕获窗口。保存时轻微卡顿留作观察，现有证据不足以归因于插件。验收不包含合并或归档授权。
+维护者接受 Windows x64、OBS 33.0.3、HEVC Main 8-bit SDR NV12 下的同卡与跨卡实现。重点使用场景为 B580 渲染、UHD 770 编码的 1440p60 回放。52 轮资源对照、同期 GT1、实际游戏及补测的显示器捕获共同支持本次决定。GT2 无共同捕获窗口。保存时轻微卡顿留作观察，现有证据不足以归因于插件。维护者在验收后另行授权合并及归档。
 
 - 阻塞 Map 和部分驱动调用没有严格的端到端等待上界。最终停止常见跨卡源槽余 1 帧、后端余 6 帧，OBS destroy 无法向已停止输出补包。真实设备移除、ReleaseSync 硬失败缺少实机覆盖。其他 GPU、驱动组合、HDR 和其他编解码格式超出本次结论。
 - 继续关注等时静置私有内存、纹理路径共有的 Event 增长及大文件保存体验。若卡顿可复现，可对齐保存、移动和重启时间，并在同盘相近文件大小下对照游戏帧时间。不同 GPU 的同一 ICQ 可能产生不同质量、码率与实际缓存时长。
