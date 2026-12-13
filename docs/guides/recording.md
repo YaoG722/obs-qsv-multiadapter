@@ -13,9 +13,13 @@ Exit OBS, including any instance in the system tray. Extract the ZIP and copy th
 | Standard installation | Enter `%ProgramData%\obs-studio\plugins` in the File Explorer address bar. |
 | Portable mode | Use `plugins` in the OBS portable folder, alongside `bin`, `core` and `data`. |
 
-Open `plugins\obs-qsv-multiadapter`. You should see `obs-qsv-multiadapter.dll` and the `data` folder side by side. Keep the accompanying text files.
+Windows may ask for administrator permission to copy files into `%ProgramData%`. Open `plugins\obs-qsv-multiadapter`. You should see `obs-qsv-multiadapter.dll` and the `data` folder side by side. Keep the accompanying text files.
+
+The plugin requires the x64 Visual C++ runtime. If OBS reports a missing `MSVCP140` or `VCRUNTIME140` DLL, install or update the [Microsoft Visual C++ v14 Redistributable for x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170) and restart OBS.
 
 ## Recording and Replay Buffer
+
+These steps cover local recording and Replay Buffer. Streaming has not been tested. Your service and output settings determine whether OBS offers HEVC for streaming. The plugin cannot change bitrate during a stream.
 
 1. Open OBS and check **Settings → Advanced → Video**. Use **NV12** for **Color Format** and an SDR **Color Space** such as Rec. 709. These settings also affect other outputs, including streams.
 2. In **Settings → Output**, set **Output Mode** to **Advanced**. Open **Recording**, set **Type** to **Standard** and choose a recording format that supports HEVC, such as Hybrid MP4.
@@ -33,7 +37,7 @@ For local recordings, try **ICQ** with **ICQ Quality 23**, **TU4 (Balanced)** an
 | Rate Control | What to set |
 |---|---|
 | CBR | The default mode targets a steady bitrate, initially 5000 Kbps. |
-| VBR | Set a target and a maximum, initially 5000 and 6000 Kbps. If the maximum is lower, the encoder uses the target as the ceiling. |
+| VBR | Set a target and a maximum, initially 5000 and 6000 Kbps. If the maximum is lower, the plugin requests the target as the maximum and keeps your saved settings. Short bursts can exceed this rate. |
 | ICQ | Vary bitrate with scene complexity to maintain visual quality. Choose 1–51, initially 23. |
 | CQP | Set the base quantization parameter (QP) from 1–51, initially 23. Lower values usually retain more detail. |
 
@@ -44,7 +48,7 @@ Both bitrate fields accept 50–200000 Kbps. Switching modes hides the fields yo
 | Target Usage | TU1 favors quality, TU7 favors speed and the default TU4 balances both. |
 | Profile | HEVC Main is the only option for this 8-bit SDR encoder. |
 | Keyframe Interval | The default 0 requests 240 frames, about four seconds at 60 fps. Enter 1–20 for an interval in seconds. |
-| Latency | Normal is the default. Low and Normal are equivalent with ICQ or CQP. Try ultra-low if delay matters. |
+| Latency | With CBR or VBR, Normal (default) requests 60 frames of lookahead and Low requests 30. The driver may adjust this. With ICQ or CQP, both settings work the same way. Ultra-low requests an asynchronous depth of 1 instead of 4. Actual delay also depends on frame reordering and output buffering. |
 | B Frames | Choose 0–3, initially 3. B frames can improve compression and add delay. |
 | Low Power | Keep Auto to try Low Power first. It can substantially increase throughput on some GPUs and may change file size. |
 
