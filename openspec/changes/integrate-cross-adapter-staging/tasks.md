@@ -22,7 +22,7 @@
 - [x] 3.3 用完整 Smart Replay Mover 和隔离的源/目标文件夹验证一次代表性保存、移动、缓存重启和再次保存；记录文件大小、配置、事件与超时/重试。近上限或长时运行若尚未协调，明确其未验证范围。
 - [ ] 3.4 核对已加载模块的实际文件路径及 SHA-256，固定候选提交、DLL 哈希、OBS/驱动、参数与支持矩阵，更新 README 及实验依据。对照冻结同卡和冻结跨卡，按改动和实际异常决定是否需要协调新的整机比较，记录维护者对日常工作流的验收结论。
 
-生产源码已固定为 `34ed8af`。[最终候选复核](../../../docs/research/cross-adapter/production-candidate.md#最终候选复核)记录加载身份、双卡布局、宿主与完整 Mover 短测。3.2 已完成[52 轮对照及短纹理隔离](../../../docs/research/cross-adapter/production-candidate.md#固定候选的重复启停对照)。相对 x264 多 1 Event/轮，无本插件的 Portable 空纹理短测也复现该模式，长期归因仍待确认。3.4 的实际游戏、托盘和较大文件验收待协调。
+生产源码已固定为 `34ed8af`。[最终候选复核](../../../docs/research/cross-adapter/production-candidate.md#最终候选复核)记录加载身份、双卡布局、宿主与完整 Mover 短测。3.2 已完成[52 轮对照及短纹理隔离](../../../docs/research/cross-adapter/production-candidate.md#固定候选的重复启停对照)。两轮候选与空纹理长测句柄增量一致，私有内存分别增加 10.7 / 13.0 MiB，继续观察。3.4 已完成 GT1 同期对照、托盘游戏捕获、1.59 GB 回放移动重启和独立显示器补测。保存时有轻微卡顿，详见[日常实测](../../../docs/research/cross-adapter/production-candidate.md#日常工作流实测2026-12-13)。维护者最终结论待确认。
 
 ## Workflow follow-up
 
