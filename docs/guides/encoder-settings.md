@@ -41,3 +41,15 @@ Build `e08aec4`, Windows x64, B580 32.0.101.9261 and UHD 770 32.0.101.7095. Usin
 | CQP 23 | 23/23/23 |
 
 For both VBR cases UHD retained depth 60. B580 Init returned -2 then succeeded with depth zero. The libobs UHD default CBR case returned 5000 kbps and 1250/625 KB. Portable 33.0.3 B580 → UHD ICQ 28 returned 28, GOP 120 and reference distance 3. The recording reported Main, 2560×1440, 60/1, yuv420p and limited BT.709. These short checks establish mapping and decodability. They cannot measure long-term bitrate convergence or rank hardware.
+
+### Low Power on UHD 770
+
+On 2026-12-13, the same Release backend from `e08aec4` encoded 120 synthetic NV12 frames per setting on UHD 770 (32.0.101.7095). To repeat, use [FillSyntheticNv12 and RunEncodeCase](../../tests/hw_matrix_tests.cpp), precompute frames 0–119 at 2560×1440 with both strides equal to 2560, then time the first plane submission through the end of Drain. Use 60/1, HEVC Main, ICQ 28, TU4, two-second GOP, two B frames and Normal latency. Run Auto, Off and On in that order with a fresh encoder each time.
+
+| Selection | Readback | Frames/s | Packet bytes |
+|---|---|---:|---:|
+| Auto | On | 126.6 | 6,276,497 |
+| Off | Off | 91.8 | 4,322,486 |
+| On | On | 121.9 | 6,276,497 |
+
+All three runs returned 120 packets and decoded without errors. Auto and On produced byte-identical HEVC files. On increased throughput by 33% and packet bytes by 45% versus Off in this sample. A single run per setting cannot establish a speed difference between Auto and On. This test excludes OBS delivery, startup and input generation. It did not measure visual quality, power draw or game performance. The [earlier probe](../research/foundations/03-experiments-and-findings.md) used different input and timing. Its AUTO passed UNKNOWN directly to VPL, while the plugin tries ON first.

@@ -9,9 +9,15 @@
 | CBR | 目标 kbps | 以目标速率及缓冲模型分配比特。复杂场景在同一预算下可能损失细节，短窗口码率仍会波动。 |
 | VBR | 目标和最大 kbps | 在目标平均速率及峰值约束下给复杂场景更多比特。不要用单个短片段推算整场平均。 |
 | CQP | QPI、QPP、QPB，本插件给三者设置相同 QP | 指定不同帧类型的基础量化参数，文件大小随内容变化。 |
-| ICQ | ICQQuality，1–51，1 为最高质量 | 让运行时以主观质量为目标做码控。数值越小，通常保留更多细节并产生更多数据。API 没有规定各设备对应的码率、PSNR 或逐帧 QP。 |
+| ICQ | ICQQuality，1–51，1 为最高质量 | 编码器根据画面复杂度调整码率，尽量保持观感一致。数值越小，通常保留更多细节并产生更多数据。API 没有规定各设备对应的码率、PSNR 或逐帧 QP。 |
 
-ICQ 28 和 CQP 28 表达不同请求。Target Usage、LowPower、LookAhead、GOP、B 帧、参考帧和驱动也会影响最终决策、速度与体积。比较时保存请求、Query 结果和 Init 后的 GetVideoParam，特别标记回退后的有效参数。插件只向当前模式传递相应参数。[插件参数构造及协商](../../src/vpl-encoder.cpp) · [Intel 的 ICQQuality 定义](https://github.com/intel/libvpl/blob/ec718e8ede859f16d29c3cdeba3a3025031bc83d/api/vpl/mfxstructures.h#L975-L982) · [Intel 的码控模式定义](https://github.com/intel/libvpl/blob/ec718e8ede859f16d29c3cdeba3a3025031bc83d/api/vpl/mfxstructures.h#L1425-L1437)
+ICQ 28 和 CQP 28 表达不同请求。Target Usage、LowPower、LookAhead、GOP、B 帧、参考帧和驱动也会影响最终决策、速度与体积。比较时保存请求、Query 结果和 Init 后的 GetVideoParam，特别标记回退后的有效参数。插件只向当前模式传递相应参数。[插件参数构造及协商](../../src/vpl-encoder.cpp) · [Intel 的 ICQQuality 定义](https://github.com/intel/libvpl/blob/ec718e8ede859f16d29c3cdeba3a3025031bc83d/api/vpl/mfxstructures.h#L975-L982) · [Intel 的码率控制模式定义](https://github.com/intel/libvpl/blob/ec718e8ede859f16d29c3cdeba3a3025031bc83d/api/vpl/mfxstructures.h#L1425-L1437)
+
+## 低功耗编码选哪一项？
+
+建议保留“自动”。插件会优先开启低功耗编码。如果显卡或驱动不支持这组设置，插件还可以让驱动选择。手动选择“开启”会跳过这一步。
+
+在 UHD 770 上，开启低功耗编码能提高编码速度。同一 ICQ 下，录制文件也可能变大。如果回放缓存经常先达到容量上限，可以用同一段画面试录，比较文件大小和画质，再调整 ICQ。[早期双卡实验](../research/foundations/03-experiments-and-findings.md) · [当前后端的开关对照](encoder-settings.md#low-power-on-uhd-770)
 
 ## 同一设置在 B580 与 UHD 770 上的表现
 

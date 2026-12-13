@@ -44,6 +44,7 @@ Preserve the hardware-proven P1 behavior and lifecycle as a baseline, not a proh
 
 ## 4. Documentation & Security Hygiene
 
+- Use established terms in UI and documentation. Keep familiar abbreviations such as GPU and ICQ, spell out less familiar ones, and use “码率控制” in Chinese. Keep tooltips focused on choices or exceptions that affect the user.
 - Use the root README for capabilities by release/branch and [docs](docs/README.md) for navigation. Update the architecture or guide when behavior or operating instructions change. OpenSpec owns current contracts, proposed deltas and implementation/verification tasks. PRs carry review and acceptance; Issues hold open questions; commits identify exact artifacts and changes.
 - Record consequential choices in a short ADR with status, evidence, alternatives actually considered, consequences and conditions for revisiting. A proposed ADR requires a maintainer decision before marking it accepted. Preserve an older decision and link its successor when it changes.
 - Put experiments under a research topic. Keep conditions, artifact identity, negative results, reproduction, uncertainties and later corrections together. Preserve original evidence when extracting a guide or ADR; check relative paths and compare the full records on a move. No new global report number is required.
