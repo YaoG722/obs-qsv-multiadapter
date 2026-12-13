@@ -45,8 +45,8 @@ def build(root, obs, revision):
             raise RuntimeError(f"Unset {key} before building")
     # MSVC 19.44's legacy lambda names still depend on the absolute source path.
     env = dict(os.environ, CL=f'/Zc:lambda /experimental:deterministic "/pathmap:{root}=."')
-    print(f"MSVC tools {env.get('VCToolsVersion', 'unknown')}, "
-          f"Windows SDK {env.get('WindowsSDKVersion', 'unknown')}", flush=True)
+    print(f"MSVC tools {os.environ.get('VCToolsVersion', 'unknown')}, "
+          f"Windows SDK {os.environ.get('WindowsSDKVersion', 'unknown')}", flush=True)
 
     def run(*args):
         subprocess.run(args, check=True, cwd=root, env=env)

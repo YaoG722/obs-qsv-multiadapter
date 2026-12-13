@@ -35,13 +35,19 @@ For Hybrid MP4 and four-track replay, check a recording and a saved replay separ
 
 ## Distribution
 
+### Release toolchain
+
+Use the latest serviced MSVC v143 **14.44** x64 tools (VS 2022 17.14 family) for 0.1.0 packages. This matches the linker generation of OBS 33.0.3. Visual Studio Installer offers this component alongside newer toolsets. In a fresh Command Prompt, run `VC\Auxiliary\Build\vcvars64.bat -vcvars_ver=14.44` from the Visual Studio installation directory, then start PowerShell in that session and return to the source root. Check that CMake identifies MSVC 19.44 and the DLL reports linker 14.44. Ordinary development builds can use newer MSVC versions.
+
+Keep the exact compiler and linker builds, Windows SDK, CMake and Ninja versions with the release checksums. To compare bytes, use the same tools and flags and extract the companion source ZIP to a different directory. Repeat this check after toolset updates.
+
 ### Windows runtime
 
 OBS supplies obs.dll. D3D11, DXGI and UCRT come from Windows. The plugin statically links the VPL dispatcher, which loads the hardware implementation supplied by the Intel graphics driver.
 
-Compare the [OBS 33.0.3 x64 installer and ZIP](https://github.com/obsproject/obs-studio/releases/tag/33.0.3) with the built DLL using `dumpbin /headers /dependents`. The official obs64.exe and obs-qsv11.dll report linker 14.44. Both import MSVCP140, VCRUNTIME140 and VCRUNTIME140_1, as does the plugin built with MSVC 19.52 (linker 14.52). The installer contains VC_redist.x64.exe 14.40.33810.0. The ZIP contains no private copies. OBS checks [MSVCP140 minor version 40 at startup](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/frontend/obs-main.cpp#L831-L847) and its [updater](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/frontend/updater/updater.cpp#L86-L110) uses the same threshold to decide whether to download and install an update.
+Compare the [OBS 33.0.3 x64 installer and ZIP](https://github.com/obsproject/obs-studio/releases/tag/33.0.3) with the built DLL using `dumpbin /headers /dependents`. The official obs64.exe and obs-qsv11.dll report linker 14.44. Both import MSVCP140, VCRUNTIME140 and VCRUNTIME140_1, as does the plugin. The installer contains VC_redist.x64.exe 14.40.33810.0. The ZIP contains no private copies. OBS checks [MSVCP140 minor version 40 at startup](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/frontend/obs-main.cpp#L831-L847) and its [updater](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/frontend/updater/updater.cpp#L86-L110) uses the same threshold to decide whether to download and install an update.
 
-[Microsoft requires](https://learn.microsoft.com/en-us/cpp/porting/binary-compat-2015-2017) a shared x64 v14 redistributable at least as recent as the newest component's build tools. For the 14.52 toolset, an OBS-only installation may therefore need an update. A matching or newer system runtime already covers both. Recheck when changing toolsets. To examine loader dependencies, compare the named imports from each DLL with the exports of the corresponding x64 runtime. A complete match alone cannot establish runtime compatibility.
+[Microsoft requires](https://learn.microsoft.com/en-us/cpp/porting/binary-compat-2015-2017) a shared x64 v14 redistributable at least as recent as the newest component's build tools. The 14.40 runtime in the OBS installer predates 14.44, so a system with only that runtime needs an update for supported use. A matching or newer system runtime already covers both. Recheck when changing toolsets. To examine loader dependencies, compare the named imports from each DLL with the exports of the corresponding x64 runtime. A complete match alone cannot establish runtime compatibility.
 
 ### Build local review assets
 
@@ -56,7 +62,7 @@ From Git the script exports the exact HEAD and pinned dependency files, generate
 
 With Python 3.10+, CTest includes the [packaging tests](../../tests/test_packaging.py). Run them separately with `python -B tests/test_packaging.py` to check manifest validation, failed builds and overwrite protection without building a candidate.
 
-The package build uses MSVC 19.52, /experimental:deterministic, a source-root path mapping and /Brepro at link time to control compiler-generated names and PE timestamps. Use the same compiler, SDK and flags for byte comparisons. ZIP timestamps can vary. Run the hardware and Portable checks on the extracted Windows package before publication.
+The package script uses `/experimental:deterministic` and `/pathmap` to normalize source paths and `/Brepro` at link time to replace PE timestamps. It enables [`/Zc:lambda`](https://learn.microsoft.com/en-us/cpp/build/reference/zc-lambda) because the legacy MSVC 19.44 lambda processor still generated different names across source roots with path mapping alone. ZIP timestamps can vary. Run the hardware and Portable checks on the extracted Windows package before publication.
 
 ### Manual builds
 
