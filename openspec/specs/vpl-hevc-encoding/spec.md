@@ -18,11 +18,11 @@
 - **THEN** 编码器 MUST 均能以独立硬件加速启动并产出可独立解码的有效 HEVC 码流
 
 ### Requirement: Support LowPower selection and strict hardware parameter negotiation
-系统 SHALL 提供 `low_power` 选项（`auto` 默认 / `on` / `off`），UI 仅展示中性说明；初始化时 MUST 经 `Query -> Init -> GetVideoParam` 核对实际生效参数，拒绝非预期改变核心编码契约（Codec、码率控制、格式、分辨率）或降级为软件/部分加速的结果。
+系统 SHALL 提供 `low_power` 选项（`auto` 默认 / `on` / `off`）。界面可建议保留自动模式，说明部分 GPU 上的速度收益，不将 VPL 提示值等同于特定硬件引擎。初始化时 MUST 经 `Query -> Init -> GetVideoParam` 核对实际生效参数，拒绝非预期改变核心编码契约（Codec、码率控制、格式、分辨率）或降级为软件/部分加速的结果。
 
-#### Scenario: Auto mode negotiates VDENC with bounded fallback
-- **WHEN** `low_power="auto"` 且目标设备支持固定功能低功耗编码（VDENC）
-- **THEN** 编码器 SHALL 优先请求 `LowPower=ON`，仅在配置不支持类错误时按清晰状态关闭/重试回退至驱动默认，并在日志中记录实际生效的 `LowPower`、`TargetUsage`、`AsyncDepth` 与 `LookAheadDepth`
+#### Scenario: Auto mode requests LowPower with bounded fallback
+- **WHEN** 用户保留默认设置或选择 `low_power="auto"`
+- **THEN** 编码器 SHALL 优先请求 `LowPower=ON`，仅在配置不支持类错误时清理前次尝试并允许以 `LowPower=UNKNOWN`（驱动默认）重试。初始化成功后 SHALL 在日志中记录实际生效的 `LowPower`、`TargetUsage`、`AsyncDepth` 与 `LookAheadDepth`
 
 #### Scenario: Driver overrides explicit LowPower request
 - **WHEN** 用户显式设置 `low_power="off"` 或 `low_power="on"`，但目标 GPU 驱动在参数协商阶段将其覆盖为另一模式（且仍为独立硬件加速）
