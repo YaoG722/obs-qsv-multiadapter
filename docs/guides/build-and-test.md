@@ -35,6 +35,21 @@ For Hybrid MP4 and four-track native replay, verify a recording and a saved repl
 
 ## Distribution
 
+### Build local review assets
+
+Use Python 3.10+ and Git in an x64 Visual Studio developer PowerShell. Place the official OBS Studio 33.0.3 x64 Windows ZIP contents under `_sandbox/obs-clean`. The script verifies obs.dll by SHA-256. Run from a clean checkout with the two local Git repositories above, or from a fresh extraction of the companion source ZIP.
+
+```powershell
+chcp 65001
+python tools/package.py _sandbox/obs-clean/bin/64bit/obs.dll
+```
+
+From Git the script exports the exact HEAD and pinned dependency files, generates obs.lib, builds Release, runs CTest and writes the Windows ZIP, companion source ZIP and SHA256SUMS under `_sandbox/packages/<commit-prefix>/`. It refuses to overwrite an existing folder. From the source ZIP the same command builds the DLL under `_sandbox/build-release/package/` using SOURCES.txt. Compare its SHA-256 with the extracted Windows DLL. Retain the build log locally.
+
+The package build uses MSVC 19.52, /experimental:deterministic, a source-root path mapping and /Brepro at link time to control compiler-generated names and PE timestamps. Use the same compiler, SDK and flags for byte comparisons. ZIP timestamps can vary. Run the hardware and Portable checks on the extracted Windows package before publication.
+
+### Manual builds
+
 Use a fresh build directory per candidate. The CMake project version supplies the DLL version and startup log. Set QSV_MA_REVISION to the full clean source commit at configure time. Omit it for local development. Never reuse a cached release revision for a changed tree.
 
 To generate the import library from the matching **official Portable x64** binary, use an x64 developer PowerShell at the source root. The following example expects an extracted OBS 33.0.3 ZIP in _sandbox/obs-clean. Use a new imports directory for this step.
