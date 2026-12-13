@@ -58,9 +58,9 @@ def build(root, obs, revision):
     run("lib", "/nologo", "/machine:x64", "/def:_sandbox/imports/obs.def",
         "/out:_sandbox/imports/obs.lib")
     run("cmake", "--preset", "windows-release", "-DCMAKE_MODULE_LINKER_FLAGS=/Brepro",
-        f"-DQSV_MA_REVISION={revision}")
+        f"-DPython3_EXECUTABLE={sys.executable}", f"-DQSV_MA_REVISION={revision}")
     run("cmake", "--build", "--preset", "windows-release", "-j", "5")
-    run("ctest", "--preset", "windows-release")
+    run("ctest", "--preset", "windows-release", "--no-tests=error")
     folder = root / "_sandbox/build-release"
     dll = folder / "package" / NAME / f"{NAME}.dll"
     run("dumpbin", "/dependents", "/exports", dll)

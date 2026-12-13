@@ -158,6 +158,12 @@ if(BUILD_TESTS)
     target_link_libraries(qsv_ma_handle_diff PRIVATE ntdll)
   endif()
 
+  if(Python3_Interpreter_FOUND AND Python3_VERSION VERSION_GREATER_EQUAL "3.10")
+    add_test(NAME packaging_unit_tests
+      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_packaging.py")
+    set_tests_properties(packaging_unit_tests PROPERTIES LABELS "unit;python")
+  endif()
+
   if(Python3_Interpreter_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/test_portable_verifier.py")
     add_test(
       NAME portable_verifier_unit_tests
