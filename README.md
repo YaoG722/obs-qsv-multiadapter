@@ -2,70 +2,17 @@
 
 Standalone **OBS Studio 33+** hardware video encoder plugin for **Windows x64** that enables explicit, reliable Intel Quick Sync Video (QSV) GPU selection in multi-adapter Intel systems (e.g., Intel Arc dGPU rendering games & OBS + Intel UHD iGPU handling video encoding) using the modern **Intel VPL 2.x** API.
 
-> **Project status (2026-12-11)** — P1 raw-frame HEVC SDR remains the verified compatibility baseline. A separate same-adapter NV12 texture encoder has now been integrated and passed isolated Portable OBS recording/replay checks on the OBS-rendered Arc B580. It uses OBS's keyed-mutex handoff and copies into a VPL-owned surface before reusing the existing asynchronous encoder pipeline. In one paired full Time Spy run per encoder, B580 graphics scores were 14789 (official) and 14729 (plugin), with zero OBS render or output skips inside both graphics test windows. The plugin hooked 6.75 seconds into GT2. Report 08 §12 records capture coverage and measurement limits. The maintainer accepted the frozen Release DLL from `75df7f7` as the same-adapter comparison baseline. Cross-adapter transport and final product acceptance remain open. Research is preserved in [PR #2](https://github.com/YaoG722/obs-qsv-multiadapter/pull/2). Review the implementation in [PR #4](https://github.com/YaoG722/obs-qsv-multiadapter/pull/4). See [Issue #3](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3) and [report 08](docs/research/08-same-adapter-texture-architecture.md).
+## Project status · 2026-12-12
 
-## Design Goals
+| Available today | Evidence and scope |
+|---|---|
+| **On main** | HEVC SDR raw input supports explicit GPU selection. The separate texture encoder supports the OBS render adapter. The maintainer accepted B580 build `75df7f7` after a paired 14789/14729 official/plugin graphics score and zero render/output skips in the graphics-test windows. [Same-adapter acceptance](docs/research/same-adapter/08-same-adapter-texture-architecture.md) |
+| **Research build** | B580 rendering with UHD 770 encoding works through a dedicated source staging texture, one-frame delay and target-native upload. One full paired run scored 14587/13989 (official B580 / cross-adapter UHD), with zero render/output skips in both graphics windows and two decodable four-track replays. Short event-driven restarts succeeded. Cold-start latency and longer replay use still need validation. [Research and reproduction](docs/research/cross-adapter/09-cross-adapter-delivery.md) |
+| **Next baseline** | Engineer the measured staging route behind explicit GPU selection, preserve the accepted same-adapter path, and validate failure handling, layout and restart behavior. Alternative transports can proceed independently. [Engineering review](docs/research/cross-adapter/10-staging-baseline-review.md) · [Quality, bitrate and replay capacity](docs/guides/rate-control.md) |
 
-- **Normal hardware-encoder behavior**: Separate encoder GPU choice from data delivery. The raw HEVC encoder remains available, while the texture HEVC encoder currently accepts same-adapter NV12 input and makes one GPU copy into a VPL-owned encode surface. Cross-adapter texture delivery is not implemented. Compare against the working official QSV baseline, not merely isolated encoding throughput.
+## Using and developing the plugin
 
-- **Independent & Coexisting**: Installed as a standalone OBS 33+ plugin (`obs-qsv-multiadapter`, raw ID `obs_qsv_ma_hevc`, texture ID `obs_qsv_ma_hevc_texture`); coexists cleanly alongside official `obs-qsv11` (including same-process dual concurrent encoding) without modifying `libobs` or maintaining an OBS fork.
-- **Reliable Multi-Adapter Selection**: Enumerates real Intel VPL 2.x hardware implementations via `mfxExtendedDeviceId.DeviceLUID`, cross-joined to DXGI adapters and deduplicated by physical LUID (filtering virtual display duplicates and software adapters). Persists hardware identity via `Vendor:Device:SubSys + PCI BDF` with strict three-tier deterministic resolution, and **never** silently falls back to another GPU model.
-- **Verified P1 backend (not a final architecture constraint)**: Uses `MFX_IOPATTERN_IN_VIDEO_MEMORY` with VPL internal surface allocation (`MFXMemory_GetSurfaceForEncode` + `FrameInterface->Map/Unmap/Release`). The verified P1 path explicitly maps and copies NV12 into the selected encoder's VPL surface. Per-build local measurements and their workload limits are recorded in the research reports, without implying a measured game-wide performance gain.
-- **Resource lifecycle** — A module-lifetime loader and per-instance D3D11 device/session support repeated starts. Local 25-cycle backend tests showed stable handle counts. Two 52-cycle Portable comparisons found no measurable sustained handle growth above the official x264 replay baseline within their observation windows.
-- **Workflow Preservation**: Uses the native OBS capture pipeline. Portable static-source tests verified 4-track audio, `hybrid_mp4` Recording (`mp4_output`), Replay Buffer (`replay_buffer`), and shared-encoder concurrency with HAGS enabled.
-
-## Repository Structure
-
-```text
-obs-qsv-multiadapter/
-├── CMakeLists.txt          # Standalone Windows x64 plugin + unit/hardware test build
-├── src/                    # Plugin entry, VPL runtime/adapter resolution, VPL 2.x HEVC encoder, OBS adapter
-├── data/locale/            # en-US and zh-CN OBS localization strings
-├── tests/                  # Standalone unit tests and strict dual-GPU hardware verification matrix
-├── docs/research/          # Traceable research findings, source audits, and P1 verification report
-├── experiments/vpl-probe/  # Reproducible standalone C++/VPL multi-adapter hardware probes
-├── openspec/               # Formal specifications, designs, tasks, and engineering decisions
-├── AGENTS.md               # Concise durable engineering rules
-└── LICENSE                 # GNU General Public License v2.0 (SPDX: GPL-2.0-or-later)
-```
-
-## Build & Isolated Test (Windows x64, MSVC + CMake + Ninja)
-
-Prerequisites (placed in gitignored `_refs/` and `_sandbox/`):
-- Pinned `intel/libvpl` (`ec718e8ede859f16d29c3cdeba3a3025031bc83d`, API 2.17) at `_refs/libvpl` (or `-DVPL_SOURCE_DIR=...`)
-- Pinned `obs-studio` `33.0.3` (`f2aa9ce69caa7239ef26660b5889de4f53d9880e`) headers at `_refs/obs-studio` (or `-DOBS_SOURCE_DIR=...`)
-- Matching `obs.lib` import library at `_sandbox/imports` (or `-DOBS_LIB_DIR=...`)
-
-Run these commands from an x64 Visual Studio Developer PowerShell so the MSVC,
-Windows SDK, and Ninja toolchain environment is available. Set the console code
-page to UTF-8 before configuring so Ninja can track MSVC's localized `/showIncludes`
-output correctly:
-
-```powershell
-chcp 65001
-cmake --preset windows-release
-cmake --build --preset windows-release
-ctest --preset windows-release
-```
-
-The preset uses a fresh `_sandbox/build-release/` directory and leaves the
-compiler's standard optimized Release flags in effect. Record the compiler,
-SDK, dependency revisions, preset, and built DLL SHA-256 with any performance
-measurement. Do not reuse a build directory after changing configurations or
-manually overriding its cached compiler flags.
-
-Built OBS 33 plugin package is staged under the selected build directory, for example `_sandbox/build-release/package/obs-qsv-multiadapter/` when using the `windows-release` preset (`obs-qsv-multiadapter.dll` + `data/locale/*.ini`). Deploy only into an isolated Portable OBS instance such as `_sandbox/obs-portable/`.
-
-## Research & Verification Evidence
-
-- [01. Local Environment & OBS 33.0.3 Baseline](docs/research/01-environment-and-baseline.md)
-- [02. Ecosystem, Upstream OBS & Third-Party Code Audit](docs/research/02-ecosystem-and-code-audit.md)
-- [03. Isolated Multi-Adapter VPL Hardware Experiments](docs/research/03-experiments-and-findings.md)
-- [04. Architecture Options, Trade-Offs & Roadmap](docs/research/04-architecture-options-and-roadmap.md)
-- [05. P1 Implementation & Verification Report](docs/research/05-p1-verification-report.md)
-- [06. P1.1 Architecture Assessment & Performance Baseline Plan](docs/research/06-p1.1-architecture-assessment.md)
-- [07. Time Spy Replay Pilot & Raw Delivery Diagnostics](docs/research/07-timespy-replay-pilot.md)
-- [08. Same-Adapter Texture Architecture Reassessment](docs/research/08-same-adapter-texture-architecture.md)
+Start with the [build and Portable recording guide](docs/guides/build-and-test.md). The production plugin coexists with official QSV and exposes separate raw and same-adapter texture HEVC IDs. The [architecture overview](docs/architecture.md) traces device binding, pixel ownership and packet delivery. For configuration, hardware comparisons, decisions and the original experiments, use the [documentation index](docs/README.md).
 
 ## License & Third-Party Dependency Compatibility
 

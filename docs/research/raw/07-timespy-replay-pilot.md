@@ -1,6 +1,8 @@
 # 07 · Time Spy 高负载回放预演（2026-12-11）
 
-> **维护者后续决策（2026-12-11）：** 本文的实测数据、原始索引和因果边界继续有效。下文关于“普通帧 staging/Map 优先”的判断适用于定位已测 raw 路径，**不再代表项目开发主线**。当前应先建立合理的同卡纹理输入与官方 QSV 性能基线，再研究高效跨卡交付；见 [AGENTS.md](../../AGENTS.md)、[当前设计](../../openspec/changes/archive/2026-12-11-p1-1-architecture-assessment/design.md)、[Issue #3](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3)。维护者确认：当前环境原版 OBS B580 QSV 在 HAGS 开启时此前编码过载已解决，这是本机使用事实，具体修复机制未知；不主张所有设备/版本普遍修复。此历史故障不是项目目标或当前研究任务，仅在常规实现与性能分析不足以解释新异常时作为深层排障背景。保留后文早期分析的历史语境，不要求复现旧故障或继续追查修复来源。
+> 后续结果见[同卡验收](../same-adapter/08-same-adapter-texture-architecture.md)和[跨卡基线复审](../cross-adapter/10-staging-baseline-review.md)。下文的开发顺序记录当时的判断。
+
+> **维护者后续决策（2026-12-11）：** 本文的实测数据、原始索引和因果边界继续有效。下文关于“普通帧 staging/Map 优先”的判断适用于定位已测 raw 路径，**不再代表项目开发主线**。当前应先建立合理的同卡纹理输入与官方 QSV 性能基线，再研究高效跨卡交付；见 [AGENTS.md](../../../AGENTS.md)、[当前设计](../../../openspec/changes/archive/2026-12-11-p1-1-architecture-assessment/design.md)、[Issue #3](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3)。维护者确认：当前环境原版 OBS B580 QSV 在 HAGS 开启时此前编码过载已解决，这是本机使用事实，具体修复机制未知；不主张所有设备/版本普遍修复。此历史故障不是项目目标或当前研究任务，仅在常规实现与性能分析不足以解释新异常时作为深层排障背景。保留后文早期分析的历史语境，不要求复现旧故障或继续追查修复来源。
 
 ## 决策和范围
 
@@ -53,7 +55,7 @@ ffprobe 核对官方托盘/C/D 三份回放均为视频加四轨音频，视频�
 
 要回答“无需任何编码器时，开启原尺寸 NV12 交付能否重现图形性能损失和 OBS 渲染失约”，采用 **E 仅捕获、F 同一捕获加空 raw 消费者**。 两组都运行 OBS、维持相同场景、音频、托盘状态和探针 DLL，关闭录像、直播、回放及虚拟摄像头。E 仍绘制主画布；F 额外启用输出纹理处理、NV12 转换、staging、前一 surface 的 map、视频缓存和消费者调用。差值涵盖这整条路径，单次配对无法分摊 GPU copy、map 等子阶段。原先建议的官方纹理回放叠加 raw 仅适合研究混合工作流：当 gpu_active 成立，Windows 上选择 encode 转换纹理、专用 staging surface 和单通道，raw 同时活动还会让 queue_frame 走纹理复制；两条输出均会增加 video_output total。混合模式不作为纯 raw 的成本估计。[上游渲染分支](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/libobs/obs-video.c#L445-L578) · [计数实现](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/libobs/media-io/video-io.c#L626-L658)
 
-[实验模块](../../experiments/raw-delivery/raw-delivery.cpp)仅在隔离副本加载，启动时由子进程环境 QSV_MA_RAW_PROBE=capture 或 raw 选组。FINISHED_LOADING 时检查 obs_video_active 为假及主画布尺寸/格式/色彩/帧率。F 调 obs_add_raw_video_callback(NULL, ...) 使用主 mix 原生格式和 divisor 1，仅检查两平面、步幅与递增时间戳，无像素复制或逐帧日志，退出时同步解绑。[上游 raw 注册](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/libobs/obs.c#L3111-L3151)
+[实验模块](../../../experiments/raw-delivery/raw-delivery.cpp)仅在隔离副本加载，启动时由子进程环境 QSV_MA_RAW_PROBE=capture 或 raw 选组。FINISHED_LOADING 时检查 obs_video_active 为假及主画布尺寸/格式/色彩/帧率。F 调 obs_add_raw_video_callback(NULL, ...) 使用主 mix 原生格式和 divisor 1，仅检查两平面、步幅与递增时间戳，无像素复制或逐帧日志，退出时同步解绑。[上游 raw 注册](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/libobs/obs.c#L3111-L3151)
 
 **已实测的短合成场景。** 从预演 official 副本另建隔离 Portable 33.0.3，两次独立进程使用 PilotB、P1Auto 的 TestColor、窗口隐藏至托盘。WebSocket 查到同一活动场景、源 active/showing、四项输出均关闭；D3D11 日志确认 HAGS enabled。五秒 WebSocket 窗内两组 renderTotal 增量均 300、renderSkipped 均 0；E/F 的 outputTotal 增量分别 0/300，outputSkipped 均 0。整次模块活动区间 E 为 317 个时隙、0 回调，F 为 316 个时隙、315 回调、0 个无效交付；两者在注销阶段 obs_video_active 均为假。F 的进程 profiler 出现 stage_output_texture / download_frame，P99 分别 0.014 / 0.007 ms，E 无对应项。两次均正常退出。这只验证开关有效及色源条件；正式轮必须另外核实成功 hook 到 Time Spy、源持续 active/showing。原始日志在本机 `_sandbox/raw-pair/portable/config/obs-studio/logs/` 下的 16-42-38 和 16-42-49，profiler 同名。复现使用 OBS 33.0.3 的 libobs 和 frontend/api 头文件，以 MSVC x64 /O2 /LD 编译实验 cpp，链接匹配版本的 obs.lib 和 obs-frontend-api 导入库。部署于副本 plugins/raw-delivery/raw-delivery.dll；标准启动参数 --portable --multi --minimize-to-tray，通过子进程环境选择 E/F。历史测试安装不作修改。
 

@@ -1,0 +1,30 @@
+device=0 new session native=0
+slot=0 get=0.104 map=0.038 fill=1.025 unmap=0.583
+slot=1 get=0.170 map=2.228 fill=0.284 unmap=0.102
+slot=0 get=0.000 map=2.342 fill=0.220 unmap=0.054
+slot=1 get=0.000 map=1.834 fill=0.171 unmap=0.013
+device=0 new session native=0
+slot=0 get=0.097 map=0.053 fill=1.029 unmap=0.035
+slot=1 get=0.110 map=2.684 fill=0.264 unmap=0.023
+slot=0 get=0.000 map=2.164 fill=0.197 unmap=0.009
+slot=1 get=0.000 map=1.806 fill=0.183 unmap=0.010
+device=0 new session native=1
+slot=0 get=0.170 update=1.274 event=2.334
+slot=1 get=0.116 update=1.273 event=2.049
+slot=0 get=0.000 update=0.375 event=1.949
+slot=1 get=0.000 update=1.107 event=2.013
+device=1 new session native=1
+slot=0 get=0.094 update=1.589 event=2.076
+slot=1 get=0.163 update=1.202 event=2.103
+slot=0 get=0.000 update=0.376 event=1.996
+slot=1 get=0.000 update=0.945 event=2.107
+device=1 new session native=0
+slot=0 get=0.111 map=0.152 fill=0.754 unmap=0.039
+slot=1 get=0.153 map=2.698 fill=0.270 unmap=0.027
+slot=0 get=0.000 map=2.125 fill=0.202 unmap=0.012
+slot=1 get=0.000 map=1.783 fill=0.195 unmap=0.011
+device=1 new session native=0
+slot=0 get=0.102 map=0.048 fill=1.104 unmap=0.039
+slot=1 get=0.131 map=2.598 fill=0.255 unmap=0.023
+slot=0 get=0.000 map=2.138 fill=0.189 unmap=0.009
+slot=1 get=0.000 map=1.760 fill=0.185 unmap=0.010

@@ -1,0 +1,51 @@
+diff --git a/src/vpl-encoder.cpp b/src/vpl-encoder.cpp
+index b877f5b..5bd0e59 100644
+--- a/src/vpl-encoder.cpp
++++ b/src/vpl-encoder.cpp
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ #include "vpl-encoder.hpp"
++#include "trial-timing.hpp"
+ 
+ #include <windows.h>
+ #include <algorithm>
+@@ -1587,6 +1588,7 @@ bool VplEncoder::EncodeFrameInternal(int64_t obsPts, const RawNv12Frame *rawFram
+ 	ScopedSurfaceGuard surfGuard;
+ 	surfGuard.logFn = [this](LogLevel lvl, const char *m) { LogNoThrow(lvl, m); };
+ 
++	TrialClock trialClock;
+ 	// Step 1: Acquire an internal VPL video-memory encode surface within the remaining no-progress budget.
+ 	while (true) {
+ 		mfxFrameSurface1 *surf = nullptr;
+@@ -1628,6 +1630,7 @@ bool VplEncoder::EncodeFrameInternal(int64_t obsPts, const RawNv12Frame *rawFram
+ 	}
+ 
+ 	if (rawFrame) {
++		trialClock.mark(0);
+ 		mfxStatus mapSt = surf->FrameInterface->Map(surf, MFX_MAP_WRITE);
+ 		if (mapSt != MFX_ERR_NONE) {
+ 			SetFatal("FrameInterface->Map(MFX_MAP_WRITE) failed: " +
+@@ -1646,10 +1649,13 @@ bool VplEncoder::EncodeFrameInternal(int64_t obsPts, const RawNv12Frame *rawFram
+ 			SetFatal("Mapped VPL surface is too small for aligned NV12 or lacks planes", errOut);
+ 			return false;
+ 		}
++		trialClock.mark(1);
+ 		CopyNv12WithAlignedEdgePadding(*rawFrame, surf->Data.Y, surf->Data.UV, pitch,
+ 					       m_config.width, m_config.height, alignedW, alignedH);
+ 
++		trialClock.mark(2);
+ 		mfxStatus unmapSt = surfGuard.UnmapNow();
++		trialClock.mark(3);
+ 		if (unmapSt != MFX_ERR_NONE) {
+ 			SetFatal("FrameInterface->Unmap failed: " +
+ 					 std::string(MfxStatusToString(unmapSt)) + " (" +
+@@ -1692,7 +1698,9 @@ bool VplEncoder::EncodeFrameInternal(int64_t obsPts, const RawNv12Frame *rawFram
+ 		slot.BindBitstream();
+ 		mfxSyncPoint syncp = nullptr;
+ 
++		trialClock.reset();
+ 		mfxStatus st = m_ops.encodeAsync(m_session, nullptr, surf, &slot.bs, &syncp);
++		trialClock.mark(4);
+ 
+ 		if (st == MFX_ERR_NONE) {
+ 			if (syncp == nullptr) {

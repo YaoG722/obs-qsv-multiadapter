@@ -1,0 +1,40 @@
+# HEVC SDR 录制的质量、码率与回放时长
+
+选择目标 GPU 后，先确定录制最看重什么。如果需要可预测的传输带宽，可以指定码率；如果想让编码器随画面复杂度分配比特，可以指定质量。选同一个 ICQ 数值，可以复现用户操作；换一张卡后，文件大小和画面细节都可能改变。
+
+## 插件传给 VPL 的设置
+
+| 模式 | 有效的主要输入 | 录制时的意义 |
+|---|---|---|
+| CBR | 目标 kbps | 以目标速率及缓冲模型分配比特。复杂场景在同一预算下可能损失细节，短窗口码率仍会波动。 |
+| VBR | 目标和最大 kbps | 在目标平均速率及峰值约束下给复杂场景更多比特。不要用单个短片段推算整场平均。 |
+| CQP | QPI、QPP、QPB，本插件给三者设置相同 QP | 指定不同帧类型的基础量化参数，文件大小随内容变化。 |
+| ICQ | ICQQuality，1–51，1 为最高质量 | 让运行时以主观质量为目标做码控。数值越小，通常保留更多细节并产生更多数据。API 没有规定各设备对应的码率、PSNR 或逐帧 QP。 |
+
+ICQ 28 和 CQP 28 表达不同请求。Target Usage、LowPower、LookAhead、GOP、B 帧、参考帧和驱动也会影响最终决策、速度与体积。比较时保存请求、Query 结果和 Init 后的 GetVideoParam，特别标记回退后的有效参数。插件只向当前模式传递相应参数。[插件参数构造及协商](../../src/vpl-encoder.cpp) · [Intel 的 ICQQuality 定义](https://github.com/intel/libvpl/blob/ec718e8ede859f16d29c3cdeba3a3025031bc83d/api/vpl/mfxstructures.h#L975-L982) · [Intel 的码控模式定义](https://github.com/intel/libvpl/blob/ec718e8ede859f16d29c3cdeba3a3025031bc83d/api/vpl/mfxstructures.h#L1425-L1437)
+
+## 同一设置在 B580 与 UHD 770 上的表现
+
+本机用同一可执行文件向两张卡分别送入相同的 180 帧 NV12 和 PTS，二者的 ICQ 请求、Query、初始化读回均为 28。GT1 得到 3.769 / 11.464 Mbps 和 40.82 / 44.10 dB，GT2 得到 12.856 / 22.433 Mbps 和 40.98 / 43.45 dB（均按 B580 / UHD 排列）。参考帧来自 UHD 回放的解码，PSNR 只衡量再编码相对这份输入新增的失真。历史官方 B580 与插件 B580 的两段码率差均小于 1%。这些控制支持目标适配器及运行时是本机码率差异的主要来源，不能从中拆分硅片、固件和驱动各自的贡献。[实验参数、原件身份及复算方法](../research/cross-adapter/09-cross-adapter-delivery.md#identical-input-control)
+
+rigaya 的 HEVC 8-bit normal 两组独立样本给出了相似方向。下表按十进制 Mbps 转换原日志中的 kbps，质量取日志 VMAF。[测试脚本](https://github.com/rigaya/vq_results/blob/ade793e6f23e62a007a412f226720e3d43bdb430/scripts/ssim.py) · [素材 1 B580](https://github.com/rigaya/vq_results/blob/ade793e6f23e62a007a412f226720e3d43bdb430/results/ssim1_log_RIGAYA10-PC_b580.txt) · [素材 1 UHD](https://github.com/rigaya/vq_results/blob/ade793e6f23e62a007a412f226720e3d43bdb430/results/ssim1_log_RIGAYA2-PC_i9_12900k.txt) · [素材 2 B580](https://github.com/rigaya/vq_results/blob/ade793e6f23e62a007a412f226720e3d43bdb430/results/ssim2_log_RIGAYA10-PC_b580.txt) · [素材 2 UHD](https://github.com/rigaya/vq_results/blob/ade793e6f23e62a007a412f226720e3d43bdb430/results/ssim2_log_RIGAYA2-PC_i9_12900k.txt)
+
+| 设备与 ICQ | 素材 1 Mbps | 素材 1 VMAF | 素材 2 Mbps | 素材 2 VMAF |
+|---|---:|---:|---:|---:|
+| B580 28 | 2.039 | 94.96 | 0.950 | 88.71 |
+| UHD 770 28 | 3.140 | 97.10 | 2.057 | 92.87 |
+| UHD 770 32 | 1.921 | 94.24 | 0.997 | 88.55 |
+
+在这两段素材上，UHD 32 接近 B580 28。用维护者自己的运动、纹理、暗部和界面场景，围绕 UHD 30、32、34 绘制码率和质量曲线，比直接套用固定偏移更有意义。现有实测支持保留用户选择的原数值。另有 AV1 运行时调整质量映射的历史记录，改动范围是 AV1 编码器，不能解释本机 Windows HEVC 的具体机制。[Intel AV1 改动](https://github.com/intel/vpl-gpu-rt/commit/044994c38525e3016b0c9019f122dfde76fb01e6)
+
+| 要回答的问题 | 比较方法 |
+|---|---|
+| 换 GPU 但沿用日常设置会怎样？ | 保持用户配置一致，记录两卡有效参数、游戏帧时间、OBS 跳帧、质量和文件大小。此时目标硬件与交付路径同时改变。 |
+| 相近画质下的码率和性能怎样？ | 各卡编码同一参考帧序列，核对帧序、色域/范围、裁剪、GOP、编码耗时。选多组 ICQ，在多段素材上比较相近 VMAF/PSNR 的工作点，回看运动细节和伪影，再测实际负载。 |
+| 传输机制本身有什么差异？ | 固定源、目标 GPU、驱动、输入、PTS 和有效编码参数，只换传输。用动态 Y/U/V 验证内容、顺序和重复帧，再按相同区间比较同步等待、回调占用及输出。 |
+
+## 18000 秒和 9999 MiB 能保留多久
+
+OBS 33.0.3 高级输出在 ICQ/CQP 下将配置的时间和容量同时交给回放缓冲；其 CBR/VBR 分支传给回放输出的大小限制为零。回放 mux 按压缩包大小和 DTS 管理队列，并按关键帧成组清理。9999 MiB 是包数据预算，进程工作集和最终 MP4 字节数另有开销。[高级输出设置](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/frontend/utility/AdvancedOutput.cpp) · [回放队列](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/plugins/obs-ffmpeg/obs-ffmpeg-mux.c#L973-L1045)
+
+按 9999 × 2²⁰ × 8 / 18000 计算，要覆盖五小时，视频和全部音轨的平均总码率预算约为 **4.66 Mbps**。四轨若分别按 160、256、160、160 kbps 估算，视频约余 **3.92 Mbps**。总平均 20 Mbps 时，容量约够 **69.9 分钟**。实际保留长度取决于近期内容、各轨实测包大小、时间上限及关键帧边界。用代表性回放的全部流计算平均码率，能比用几秒图形测试窗口更好地估计日常缓存时长。

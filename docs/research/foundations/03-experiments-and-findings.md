@@ -8,11 +8,11 @@
 ## 1. 实验源码与复现命令
 
 - 源码文件：
-  - [CMakeLists.txt](../../experiments/vpl-probe/CMakeLists.txt)
-  - [vpl_probe.cpp](../../experiments/vpl-probe/vpl_probe.cpp)
-  - [vpl_probe_extra.cpp](../../experiments/vpl-probe/vpl_probe_extra.cpp)
-  - [handle_check.cpp](../../experiments/vpl-probe/handle_check.cpp)
-  - [feature_matrix.cpp](../../experiments/vpl-probe/feature_matrix.cpp)
+  - [CMakeLists.txt](../../../experiments/vpl-probe/CMakeLists.txt)
+  - [vpl_probe.cpp](../../../experiments/vpl-probe/vpl_probe.cpp)
+  - [vpl_probe_extra.cpp](../../../experiments/vpl-probe/vpl_probe_extra.cpp)
+  - [handle_check.cpp](../../../experiments/vpl-probe/handle_check.cpp)
+  - [feature_matrix.cpp](../../../experiments/vpl-probe/feature_matrix.cpp)
 - 构建命令（在 VS 2026 x64 Developer Prompt 下）：
   ```powershell
   cmake -S experiments/vpl-probe -B experiments/vpl-probe/build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -119,7 +119,7 @@
 | Loop A：仅 `D3D11CreateDevice` / `Release`（x20） | `242 -> 242` (**+0**) | `4 -> 4` (**+0**) | `133 -> 32 MB` (**+0**) | D3D11 本身零泄漏 |
 | Loop B：仅 `MFXLoad` / `MFXUnload`（x20） | `242 -> 242` (**+0**) | `4 -> 4` (**+0**) | `32 -> 32 MB` (**+0**) | `libvpl` 静态调度器本身零泄漏 |
 | Loop C：复用同一 `ID3D11Device + mfxLoader`，仅循环 `MFXCreateSession + ENCODE_Init/Close + MFXClose`（x20） | `262 -> 297` (+1.75/次) | `6 -> 6` (**+0**) | **`60 -> 319 MB` (+13 MB/次持续上涨！)** | **严重警告**：跨会话长期复用同一 `ID3D11Device` 会导致 UHD 770 驱动内存无法随会话释放！ |
-| **补充实验（[handle_check.cpp](../../experiments/vpl-probe/handle_check.cpp)）**：60 轮 UHD 770（含仅 Session 与完整 Encode）+ 20 轮 B580 + 3s 静置 | UHD 770 严格线性 **+12/次**（60 轮 `+720`，静置不降）；B580 严格线性 **+18/次**（20 轮 `+361`） | 平稳 | 静置 3s 后回落至 `45–55 MB` | **证实是持续性泄漏**（非有限缓存、非延迟回收），根因在于每次 `MFXUnload()` 触发 Intel `libmfx64-gen.dll` 的 `FreeLibrary`/`LoadLibrary` 重载周期！ |
+| **补充实验（[handle_check.cpp](../../../experiments/vpl-probe/handle_check.cpp)）**：60 轮 UHD 770（含仅 Session 与完整 Encode）+ 20 轮 B580 + 3s 静置 | UHD 770 严格线性 **+12/次**（60 轮 `+720`，静置不降）；B580 严格线性 **+18/次**（20 轮 `+361`） | 平稳 | 静置 3s 后回落至 `45–55 MB` | **证实是持续性泄漏**（非有限缓存、非延迟回收），根因在于每次 `MFXUnload()` 触发 Intel `libmfx64-gen.dll` 的 `FreeLibrary`/`LoadLibrary` 重载周期！ |
 | **最优解实测（`ReuseLoader + FreshD3D` x20）**：**保留 `mfxLoader` 常驻** + **每轮新建/销毁 `ID3D11Device` 与 `mfxSession`** | **第 1 轮 `182 -> 203`（一次性初始化），第 1~20 轮全程 `203 -> 203`（严格 +0.00/次！）** | 平稳 | 第 20 轮静置 2s 后回落至 **`29 MB`**（基线 `24 MB`） | **同时实现 0 句柄泄漏 + 0 内存泄漏**，并省去每次重启回放重载 DriverStore DLL 的开销！ |
 
 > **最终确立的资源生命周期架构（由实测直接证明）**：
@@ -130,7 +130,7 @@
 
 ## 5. 实验四：单共享 `mfxLoader` 双卡并发与官方功能增量可行性矩阵 [实测结果]
 
-源码：[feature_matrix.cpp](../../experiments/vpl-probe/feature_matrix.cpp)
+源码：[feature_matrix.cpp](../../../experiments/vpl-probe/feature_matrix.cpp)
 
 ### 5.1 单固定过滤模块级 `mfxLoader` 双卡并发（B580 + UHD 770 同时打开 × 10 轮）
 
