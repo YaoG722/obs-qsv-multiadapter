@@ -16,9 +16,9 @@
 
 ## Overview
 
-Let your Intel Arc graphics card handle rendering while an Intel integrated GPU encodes video in OBS — or keep both tasks on Arc.
+Let your Intel Arc discrete GPU (dGPU) handle rendering while Intel integrated graphics (iGPU) encode video in OBS — or keep both tasks on Arc.
 
-OBS already supports using Intel Quick Sync Video (QSV) alongside NVIDIA and AMD graphics. However, the built-in QSV encoder in OBS 33.0.3 does not offer an explicit GPU selector for Intel multi-GPU systems. **Intel QSV Multi-Adapter** brings that flexibility to OBS through an independent hardware encoder built on the modern Intel VPL 2.x API.
+OBS already supports using Intel Quick Sync Video (QSV) alongside NVIDIA and AMD graphics. However, the built-in QSV encoder in OBS 33.0.3 does not offer an explicit GPU selector for Intel multi-GPU systems. **Intel QSV Multi-Adapter** is a third-party OBS Studio plugin that brings explicit Intel GPU selection to hardware encoding through an independent Intel VPL 2.x backend. It supports HEVC (H.265) encoding.
 
 <p align="center">
   <img src="docs/images/encoding-paths.en-US.svg" alt="Choose Intel Arc for same-adapter encoding or an Intel integrated GPU for cross-adapter encoding, with one shared VPL backend" width="900">

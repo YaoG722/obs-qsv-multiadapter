@@ -16,9 +16,9 @@
 
 ## 项目介绍
 
-让 Intel Arc 独显负责画面渲染，将 OBS 的视频编码任务交给 Intel 核显；也可以继续在 Arc 上完成渲染与编码。
+让 Intel Arc 独显（dGPU）负责画面渲染，将 OBS 的视频编码任务交给 Intel 核显（iGPU）；也可以继续在 Arc 上完成渲染与编码。
 
-OBS 已经支持在 NVIDIA 或 AMD 独显搭配 Intel 核显的系统中使用 Quick Sync Video（QSV）硬件编码。但在 Intel 独显与核显共存的系统中，OBS 33.0.3 内置 QSV 编码器并未提供明确的编码设备选择功能。**Intel QSV Multi-Adapter** 基于现代 Intel VPL 2.x API 构建独立的硬件编码后端，为 Intel 多 GPU 用户提供同样灵活的使用方式。
+OBS 已经支持在 NVIDIA 或 AMD 独显搭配 Intel 核显的系统中使用 Quick Sync Video（QSV）硬件编码。但在 Intel 独显与核显共存的系统中，OBS 33.0.3 内置 QSV 编码器并未提供明确的编码设备选择功能。**Intel QSV Multi-Adapter** 是独立开发的 OBS Studio 第三方插件，基于 Intel VPL 2.x API 提供可指定 Intel GPU 的硬件编码后端，支持 HEVC（H.265）编码。
 
 <p align="center">
   <img src="docs/images/encoding-paths.zh-CN.svg" alt="可选择 Intel Arc 同卡编码或 Intel 核显跨卡编码，两种路径共用 VPL 后端" width="900">
