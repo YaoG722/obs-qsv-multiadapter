@@ -1,19 +1,19 @@
-# Recording and Replay Buffer guide
+# User guide
 
 [Project home](../../README.md) · [简体中文](recording.zh-CN.md)
 
-## Installation
+## Install the plugin
 
-Get the Windows x64 plugin package from [Releases](https://github.com/YaoG722/obs-qsv-multiadapter/releases) (the first release is in preparation). Choose the archive ending in `windows-x64.zip`; the companion `source.zip` is for building the plugin.
+Download the Windows x64 ZIP from [Releases](https://github.com/YaoG722/obs-qsv-multiadapter/releases). You only need the package ending in `windows-x64.zip` to install the plugin.
 
-Exit OBS, including any instance in the system tray. Extract the ZIP and copy the entire `obs-qsv-multiadapter` folder into the location below. Create the `plugins` folder if needed.
+Close OBS, including any instance in the system tray. Extract the ZIP and copy the entire `obs-qsv-multiadapter` folder into the appropriate directory.
 
-| OBS 33 setup | Where to put the folder |
-|---|---|
-| Standard installation | Enter `%ProgramData%\obs-studio\plugins` in the File Explorer address bar. |
-| Portable mode | Use `plugins` in the OBS portable folder, alongside `bin`, `core` and `data`. |
+| OBS installation | Destination |
+| --- | --- |
+| Standard | `%ProgramData%\obs-studio\plugins` |
+| Portable | `plugins` at the OBS root, alongside `bin`, `core` and `data` |
 
-Windows may ask for administrator permission to copy files into `%ProgramData%`. The installed folder should look like this. Keep the accompanying license and other text files.
+Create the plugins directory if needed. Windows may ask for administrator permission to copy files into ProgramData. Keep all files from the package together:
 
 ```text
 plugins/
@@ -21,66 +21,74 @@ plugins/
     ├── obs-qsv-multiadapter.dll
     ├── data/
     │   └── locale/
-    └── …
+    └── (license and notice files)
 ```
 
-The plugin requires the x64 Visual C++ runtime. If OBS reports a missing `MSVCP140` or `VCRUNTIME140` DLL, install or update the [Microsoft Visual C++ v14 Redistributable for x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170) and restart OBS.
+## Select the encoding GPU
 
-## Recording and Replay Buffer
+1. In **Settings → Advanced → Video**, set **Color Format** to **NV12** and choose an SDR **Color Space**, such as Rec. 709. These video settings apply to OBS as a whole.
+2. In **Settings → Output**, set **Output Mode** to **Advanced**.
+3. Select **QuickSync HEVC (GPU Selection)** as the video encoder for your desired output.
+4. Under **Encoder Settings**, choose an **Encoding GPU**, then apply your settings.
 
-### Configure recording
+The GPU list identifies integrated (iGPU) and discrete (dGPU) graphics. PCI addresses distinguish GPUs of the same model. On first use, OBS's rendering GPU is preselected if it supports the required hardware encoding. Once you choose a GPU, the plugin uses that saved selection. Stop any active outputs using the encoder before changing its settings.
 
-These steps cover local recording and Replay Buffer. Streaming has not been tested. Your service and output settings determine whether OBS offers HEVC for streaming. The plugin cannot change bitrate during a stream.
+### Output configuration
 
-1. Open OBS and check **Settings → Advanced → Video**. Use **NV12** for **Color Format** and an SDR **Color Space** such as Rec. 709. These settings also affect other outputs, including streams.
-2. In **Settings → Output**, set **Output Mode** to **Advanced**. Open **Recording**, set **Type** to **Standard** and choose a recording format that supports HEVC, such as Hybrid MP4.
-3. Under **Video Encoder**, choose **QuickSync HEVC (GPU Selection)**. Scroll down to **Encoder Settings** and choose your **Encoding GPU**. The list identifies integrated (iGPU) and discrete (dGPU) graphics. The PCI address distinguishes cards of the same model.
-4. Click **OK** and start a recording. Stop it and play back a section with movement and sound.
+| Output | Where to configure the encoder |
+| --- | --- |
+| Streaming | **Output → Streaming**. Select a streaming service and protocol that accept HEVC. |
+| Recording | **Output → Recording**. Use Standard recording and a HEVC-compatible container, such as Hybrid MP4 or MKV. |
+| Replay Buffer | Uses the recording encoder. If recording is set to use the stream encoder, it uses that encoder instead. |
 
-The first time you use the plugin, it preselects the OBS rendering GPU if it supports Intel HEVC encoding through VPL. If OBS renders on Arc and you want integrated graphics to encode, select the integrated GPU here. Stop recording and Replay Buffer before changing GPUs.
-
-### Use Replay Buffer
-
-To save recent gameplay, select **Enable Replay Buffer** under **Settings → Output → Replay Buffer**. Set **Maximum Replay Time** and, when shown, **Maximum Memory**. Click **Start Replay Buffer** in the main window. After the moment you want to keep, click **Save Replay** beside the buffer control or assign a shortcut in **Settings → Hotkeys**. Replay Buffer uses the recording encoder selected above.
+For streaming, follow your service's bitrate and keyframe interval requirements. The plugin does not support OBS's dynamic bitrate adjustment. For information on configuring OBS outputs themselves, see the [OBS Knowledge Base](https://obsproject.com/kb/).
 
 ## Encoder settings
 
-The general defaults follow the built-in QSV encoder. For local recordings, try **ICQ** with **ICQ Quality 23**, **TU4 (Balanced)** and **Low Power → Auto**. Lower the ICQ value if fine details look soft, or raise it if files are too large. Try a similar scene again after switching GPUs.
+The general defaults follow OBS's built-in QSV encoder. Choose a rate control mode based on the output and adjust the remaining settings as needed.
 
-| Rate Control | What to set |
-|---|---|
-| CBR | The default mode targets a steady bitrate, initially 5000 Kbps. |
-| VBR | Set a target and a maximum, initially 5000 and 6000 Kbps. If the maximum is lower, the plugin requests the target as the maximum and keeps your saved settings. Short bursts can exceed this rate. |
-| ICQ | Vary bitrate with scene complexity to maintain visual quality. Choose 1–51, initially 23. |
-| CQP | Set the base quantization parameter (QP) from 1–51, initially 23. Lower values usually retain more detail. |
+### Rate control
 
-Both bitrate fields accept 50–200000 Kbps. Switching modes hides the fields you no longer need and keeps their values for when you switch back.
+| Mode | Description |
+| --- | --- |
+| CBR | Targets a specified bitrate. Commonly used for streaming. Default: 5000 Kbps. |
+| VBR | Varies bitrate around a target with a requested maximum. Defaults: 5000 and 6000 Kbps. |
+| ICQ | Targets visual quality, letting bitrate vary with the content. Range: 1–51; default: 23. |
+| CQP | Sets a base quantization parameter (QP). Range: 1–51; default: 23. |
 
-| Setting | How to choose |
-|---|---|
-| Target Usage | TU1 favors quality, TU7 favors speed and the default TU4 balances both. |
-| Profile | HEVC Main is the only option for this 8-bit SDR encoder. |
-| Keyframe Interval | The default 0 requests 240 frames, about four seconds at 60 fps. Enter 1–20 for an interval in seconds. |
-| Latency | With CBR or VBR, Normal (default) requests 60 frames of lookahead and Low requests 30. The driver may adjust this. With ICQ or CQP, both request the same encoder parameters. Ultra-low requests an asynchronous depth of 1 instead of 4. Actual delay also depends on frame reordering and output buffering. |
-| B Frames | Choose 0–3, initially 3. B frames can improve compression and add delay. |
-| Low Power | Keep Auto to try Low Power first. It can substantially increase throughput on some GPUs and may change file size. |
+Both bitrate fields accept 50–200000 Kbps. With VBR, the maximum must be at least the target; a lower maximum is raised to the target for encoding. Short-term bitrate can exceed the requested maximum. Settings that are not used by the selected rate control mode are hidden and retained for later use.
 
-<!-- Add encoder-settings.en-US.png here with a caption identifying the default CBR example. -->
+For quality-oriented local recording, ICQ is a useful starting point. Lower ICQ or QP values generally retain more detail and produce larger files. Reassess quality and file size after switching GPUs: equal settings do not necessarily give equal results on different hardware.
+
+### Other settings
+
+| Setting | Description |
+| --- | --- |
+| Target Usage | Quality/speed trade-off from TU1 to TU7. TU4 (Balanced) is the default. |
+| Profile | HEVC Main, for 8-bit video. |
+| Keyframe Interval | 0 requests a 240-frame GOP; values 1–20 specify seconds. At 60 fps, 240 frames correspond to four seconds. |
+| Latency | Normal (default) and Low request 60 and 30 lookahead frames respectively in CBR/VBR. With ICQ/CQP, the two request identical encoder settings. Ultra-low reduces asynchronous depth. Actual delay depends on the driver and output configuration. |
+| B Frames | 0–3, default 3. B frames can improve compression at the cost of frame reordering delay. |
+| Low Power | Auto (recommended) tries low-power encoding first. On some Intel GPUs this substantially improves encoding throughput. |
+
+The driver may adjust requested parameters to match hardware capabilities. For technical details see [encoder parameter mapping](encoder-settings.md).
 
 ## Troubleshooting
 
-**The encoder is missing.** Check that Output Mode is Advanced and Recording Type is Standard. Look for a duplicate folder inside `plugins\obs-qsv-multiadapter`. Restart OBS and check the log for `Loading obs-qsv-multiadapter`.
+**The encoder does not appear.** Make sure OBS is using Advanced output mode and that the selected output supports HEVC. Check the plugin directory for an extra nested folder. Restart OBS and look for `Loading obs-qsv-multiadapter` in the current log.
 
-**Which GPU is encoding?** After starting a recording, open **Help → Log Files → View Current Log**. Search for `Ready on` in a line marked `obs-qsv-ma:hevc`. It names the GPU used for that output. The device list at startup shows all detected candidates.
+**The plugin fails to load because a runtime DLL is missing or outdated.** Install or update the [Microsoft Visual C++ Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) and restart OBS.
 
-**The GPU is unavailable or recording fails to start.** Select an available Encoding GPU. If the list is empty, check that Windows detects the GPU and the Intel driver supports hardware HEVC encoding. For format errors, check NV12 and SDR, then try setting **Rescale Output** to **Disabled** on the Recording tab.
+**A GPU is unavailable or encoding does not start.** Check that Windows detects the selected Intel GPU, that its driver supports hardware HEVC encoding, and that OBS uses NV12 with an SDR color space. If an error refers to texture input, try disabling **Rescale Output**.
 
-**The replay is shorter than expected.** Higher bitrates fill the same memory budget faster. Two GPUs can produce different bitrates at the same ICQ setting. Try a higher ICQ value or increase Maximum Memory if you have room.
+**How can I check which GPU is encoding?** Start the output, then open **Help → Log Files → View Current Log**. Find the `obs-qsv-ma:hevc` entry containing `Ready on`; it identifies the encoding GPU for that instance.
 
-If you [report a problem](https://github.com/YaoG722/obs-qsv-multiadapter/issues/new/choose), include OBS and plugin versions, GPUs, drivers, recording settings and steps to reproduce. Remove usernames, personal paths, stream keys and other private information before sharing any log excerpts.
+**Replay Buffer saves less time than configured.** Higher bitrates fill the available memory faster. Adjust the recording quality or maximum replay memory.
 
-## Updating and removing the plugin
+If you [report a problem](https://github.com/YaoG722/obs-qsv-multiadapter/issues/new/choose), include the OBS and plugin versions, GPU models and drivers, output and encoder settings, and relevant log excerpts. Remove personal information and stream keys before sharing logs.
 
-To upgrade, close OBS and move the old plugin folder outside the plugins directory. Copy in the new folder. To roll back, close OBS and restore the saved folder in its place.
+## Update or uninstall
 
-To return to the built-in encoder, select **QuickSync HEVC** and save your settings. Before uninstalling, switch to another encoder in every profile that uses this plugin. Exit OBS and remove only `plugins\obs-qsv-multiadapter`.
+To update, close OBS, move the old plugin folder outside the plugin directory, and copy in the new version. Keep the old folder if you want to roll back.
+
+To uninstall, switch to another encoder in any OBS profiles using the plugin. Close OBS and remove the `obs-qsv-multiadapter` folder from the plugin directory. The built-in Quick Sync encoder is unaffected.

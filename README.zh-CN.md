@@ -1,6 +1,6 @@
 <h1 align="center">Intel QSV Multi-Adapter</h1>
 
-<p align="center"><strong>面向 Intel 多 GPU 系统的 OBS Studio 硬件编码插件</strong></p>
+<p align="center"><strong>自由选择 Intel 编码 GPU 的 OBS Studio 硬件编码插件</strong></p>
 
 <p align="center">
   <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-64748b?style=flat-square">
@@ -9,72 +9,68 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/YaoG722/obs-qsv-multiadapter/releases"><strong>版本下载</strong></a> ·
+  <a href="https://github.com/YaoG722/obs-qsv-multiadapter/releases"><strong>下载</strong></a> ·
   <a href="docs/guides/recording.zh-CN.md">使用指南</a> ·
   <a href="README.md">English</a> · 简体中文
 </p>
 
 ## 项目介绍
 
-让 Intel Arc 独显负责游戏和 OBS 渲染，将录制编码交给 Intel 核显；也可以继续使用 Arc 编码。无需改变 OBS 的渲染设备，就能根据实际负载选择更适合的编码 GPU。
+让 Intel Arc 独显负责画面渲染，将 OBS 的视频编码任务交给 Intel 核显；也可以继续在 Arc 上完成渲染与编码。
 
-在 NVIDIA 或 AMD 独显搭配 Intel 核显的系统中，使用核显进行 Quick Sync Video（QSV）硬件编码是一种常见的用法。但对于同时使用 Intel 独显和核显的用户，OBS 33.0.3 内置 QSV 编码器并未提供设备选择功能。Intel QSV Multi-Adapter 基于现代 Intel VPL 2.x API 构建独立编码后端，旨在为 Intel 多 GPU 系统提供同样灵活的使用方式。
+OBS 已经支持在 NVIDIA 或 AMD 独显搭配 Intel 核显的系统中使用 Quick Sync Video（QSV）硬件编码。但在 Intel 独显与核显共存的系统中，OBS 33.0.3 内置 QSV 编码器并未提供明确的编码设备选择功能。**Intel QSV Multi-Adapter** 基于现代 Intel VPL 2.x API 构建独立的硬件编码后端，为 Intel 多 GPU 用户提供同样灵活的使用方式。
 
 <p align="center">
-  <img src="docs/images/encoding-paths.zh-CN.svg" alt="Intel Arc 负责 OBS 渲染，可选择 Arc 同卡编码或 Intel 核显跨卡编码，两种路径共用 VPL 后端" width="900">
+  <img src="docs/images/encoding-paths.zh-CN.svg" alt="可选择 Intel Arc 同卡编码或 Intel 核显跨卡编码，两种路径共用 VPL 后端" width="900">
 </p>
 
-- **自主选择编码 GPU** — 指定物理 Intel GPU，无需切换 OBS 的渲染设备。
-- **现代 Intel VPL 后端** — 独立的硬件编码会话，由 VPL 管理编码表面。
-- **同卡与跨卡编码** — 插件根据渲染与编码设备自动选择帧交付路径。
-- **原生录制与回放缓存** — 延续熟悉的 QSV 设置，支持 CBR、VBR、CQP 和 ICQ，与 OBS 内置 Quick Sync 编码器共存。
+在熟悉的 OBS 输出设置中直接指定编码 GPU，使用常见的 QSV 编码参数，并随时切换回 OBS 内置编码器。
 
 ## 开始使用
 
-首个版本 v0.1.0 正在准备发布。正式的 Windows x64 插件包将在 [Releases](https://github.com/YaoG722/obs-qsv-multiadapter/releases) 提供；开发者也可以[从源码构建](docs/guides/build-and-test.md)。
+1. 在 [Releases](https://github.com/YaoG722/obs-qsv-multiadapter/releases) 下载 Windows x64 插件包。
+2. 完全退出 OBS，解压 ZIP，将整个 `obs-qsv-multiadapter` 文件夹复制到对应的插件目录：
 
-**安装：** 完全退出 OBS，解压插件 ZIP，将整个 `obs-qsv-multiadapter` 文件夹复制到 `%ProgramData%\obs-studio\plugins`（常规安装），或 OBS 根目录下的 `plugins` 文件夹（便携模式）。
+   | OBS 安装方式 | 插件目录 |
+   | --- | --- |
+   | 常规安装 | `%ProgramData%\obs-studio\plugins` |
+   | 便携模式 | OBS 根目录下的 `plugins` |
 
-**配置：** 打开 OBS 的 **设置 → 输出 → 高级 → 录制**，将类型设为标准，视频编码器选择 **QuickSync HEVC（可指定 GPU）**，然后选择 **编码 GPU**。在高级视频设置中使用 NV12 和 SDR 色彩空间。
+3. 打开 OBS 的 **设置 → 输出**，将输出模式设为 **高级**，视频编码器选择 **QuickSync HEVC（可指定 GPU）**，然后在编码器设置中选择所需的 **编码 GPU**。
 
 <p align="center">
-  <img src="docs/images/encoding-gpu.zh-CN.jpg" alt="OBS 高级录制设置中的 QuickSync HEVC（可指定 GPU）编码器，编码 GPU 下拉列表显示 Intel UHD Graphics 770 和 Intel Arc B580" width="760">
+  <img src="docs/images/encoding-gpu.zh-CN.jpg" alt="OBS 中的 QuickSync HEVC（可指定 GPU）编码器，编码 GPU 列表包含 Intel UHD Graphics 770 和 Intel Arc B580" width="820">
 </p>
 
-之后即可正常录制或启用回放缓存。完整的安装、编码设置、故障排查及卸载方法见[使用指南](docs/guides/recording.zh-CN.md)。
+有关视频格式要求、编码参数、直播与录制配置以及常见问题，请参阅[使用指南](docs/guides/recording.zh-CN.md)。
 
 ## 兼容性
 
-| | 要求与支持范围 |
+| | 系统要求 |
 | --- | --- |
-| 平台 | Windows x64 · OBS Studio 33 及以上版本 |
-| 硬件 | 支持通过 Intel VPL 2.x 进行 HEVC 硬件编码的 Intel GPU 及驱动 |
-| 视频 | HEVC Main · 8 位 SDR · NV12 |
-| 用途 | 本地录制与回放缓存 |
+| 操作系统 | Windows x64 |
+| OBS Studio | 33 及以上版本 |
+| 编码设备 | 支持通过 Intel VPL 2.x 进行 HEVC 硬件编码的 Intel GPU 及兼容驱动 |
+| 视频格式 | HEVC Main · 8 位 SDR · NV12 |
 
-开发与验证基线为 Windows 11、OBS Studio 33.0.3，以及 Intel Arc B580 与 UHD Graphics 770 组成的双 GPU 系统。已验证同卡与跨卡的 1440p60 HEVC 录制和多音轨混合 MP4 回放。其他硬件组合及 OBS 版本的实际表现可能不同。
-
-当前版本暂不支持 H.264、AV1、Main10 或 HDR。直播尚未经过验证，也不支持动态调整码率。
+请选择支持 HEVC 的录像格式或直播服务。编码器支持 CBR、VBR、CQP 和 ICQ，暂不支持运行期间动态调整码率。
 
 ## 技术实现
 
-插件将硬件编码会话绑定到用户选定的物理 GPU，由 VPL 管理编码表面。对于同卡编码，延续 OBS 的共享纹理交付思路，通过同步机制在 GPU 内复制画面；对于跨卡编码，目前由插件管理延迟 Staging 读回与目标上传，而不依赖 OBS 普通帧交付路径。
+插件使用独立的硬件编码会话，并由 VPL 管理内部编码表面。同卡编码延续 OBS 的共享纹理交付思路，在 GPU 内将画面复制到编码表面；跨卡编码目前通过插件自身管理的 Staging 机制完成帧读回与上传。
 
-两种路径共用 VPL 2.x 编码后端和参数体系。跨 GPU 传输具有额外开销，将编码交给另一张 GPU 并不保证游戏帧率更高。更高效的跨适配器帧交付及编码实现仍是项目持续探索的方向。
+两种路径共用统一的 VPL 编码后端。通过选择编码 GPU，可以根据实际负载分配渲染与编码任务，但跨 GPU 的帧传输也存在额外开销。提高数据交付及编码效率是项目持续研究的方向。
 
-[编码架构](docs/architecture.md) · [编码参数映射](docs/guides/encoder-settings.md) · [技术研究与性能证据](docs/README.md)
+更多技术细节见[架构文档](docs/architecture.md)。
 
-## 文档与贡献
+## 文档与开发
 
-| | |
-| --- | --- |
-| 使用插件 | [录制与回放指南](docs/guides/recording.zh-CN.md) |
-| 构建与测试 | [构建与分发指南](docs/guides/build-and-test.md) |
-| 开发与研究 | [文档索引](docs/README.md) |
-| 反馈与贡献 | [Issues](https://github.com/YaoG722/obs-qsv-multiadapter/issues) · [贡献指南](CONTRIBUTING.md) |
+- [使用指南](docs/guides/recording.zh-CN.md) — 安装、配置与故障排查
+- [编码架构](docs/architecture.md) — 设备绑定、帧交付与编码后端
+- [从源码构建](docs/guides/build-and-test.md) — 开发与分发
+- [文档索引](docs/README.md) — 技术参考与研究资料
+- [贡献指南](CONTRIBUTING.md) · [Issues](https://github.com/YaoG722/obs-qsv-multiadapter/issues)
 
 ## 许可证
 
 本项目采用 [GPL-2.0-or-later](LICENSE) 许可证。第三方组件及相关许可见 [NOTICE](NOTICE.txt)。
-
-本项目为独立开发的插件，与 Intel 或 OBS Project 无隶属或官方认可关系。
