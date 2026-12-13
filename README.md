@@ -1,36 +1,80 @@
-# Intel QSV Multi-Adapter for OBS Studio
+<h1 align="center">Intel QSV Multi-Adapter</h1>
 
-English · [简体中文](README.zh-CN.md)
+<p align="center"><strong>Flexible Intel GPU encoding for OBS Studio</strong></p>
 
-**Choose which Intel GPU encodes your recordings and replays, independently of the GPU that renders your OBS scenes.**
+<p align="center">
+  <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-64748b?style=flat-square">
+  <img alt="OBS Studio 33+" src="https://img.shields.io/badge/OBS%20Studio-33%2B-2563eb?style=flat-square">
+  <a href="LICENSE"><img alt="GPL-2.0-or-later" src="https://img.shields.io/badge/license-GPL--2.0--or--later-64748b?style=flat-square"></a>
+</p>
 
-With an Intel Arc graphics card and Intel integrated graphics, both GPUs may support Quick Sync Video (QSV). The built-in QuickSync HEVC encoder in OBS 33.0.3 has no device selector. This plugin adds a separate encoder alongside it. You can keep your game and OBS on Arc, record on the integrated GPU, and switch encoding back to Arc in the same menu.
+<p align="center">
+  <a href="https://github.com/YaoG722/obs-qsv-multiadapter/releases"><strong>Releases</strong></a> ·
+  <a href="docs/guides/recording.md">User guide</a> ·
+  English · <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-The plugin has its own **Intel VPL 2.x** backend. It binds each encoder session to the physical GPU you choose and uses encoding surfaces managed by VPL.
+## Overview
 
-- **On the same GPU**, the plugin synchronizes access to the texture shared by OBS and copies the frame entirely on the GPU.
-- **Across GPUs**, it stages one frame at a time, reads it back when the next frame arrives and uploads it to the encoding GPU. OBS keeps rendering on the original GPU.
+Run your game and OBS on an Intel Arc graphics card, and use Intel integrated graphics to encode your recordings — or keep encoding on Arc. Choose the GPU that suits your workload, without changing the GPU that renders OBS.
 
-Both paths use the same HEVC encoder settings. Moving encoding to another GPU also adds a frame transfer, so the faster choice depends on your system and workload.
+OBS already supports using Intel Quick Sync Video (QSV) alongside NVIDIA and AMD graphics. On a system with both an Intel discrete GPU and an Intel iGPU, however, the built-in QSV encoder in OBS 33.0.3 does not offer a device selector. Intel QSV Multi-Adapter brings that flexibility to Intel multi-GPU systems through an independent encoder built on the modern Intel VPL 2.x API.
 
-![OBS Studio recording settings with the Encoding GPU menu open, showing Intel UHD Graphics 770 and Arc B580](docs/images/encoding-gpu.en-US.jpg)
+<p align="center">
+  <img src="docs/images/encoding-paths.en-US.svg" alt="Intel Arc renders OBS; choose either Arc for same-adapter HEVC encoding or the Intel iGPU for cross-adapter HEVC encoding, using one shared VPL backend" width="900">
+</p>
 
-## Get started
+- **Explicit GPU selection** — choose a physical Intel GPU without moving OBS to another adapter.
+- **Modern Intel VPL backend** — independent hardware sessions and VPL-managed encoding surfaces.
+- **Same-adapter and cross-adapter delivery** — the plugin selects the delivery path automatically.
+- **Native OBS recording and Replay Buffer** — familiar QSV controls, including CBR, VBR, CQP and ICQ. The built-in Quick Sync encoder remains available.
 
-v0.1.0 has not been published yet. The Windows x64 ZIP will be available on [Releases](https://github.com/YaoG722/obs-qsv-multiadapter/releases). You can also [build from source](docs/guides/build-and-test.md).
+## Getting started
 
-After [installing the plugin](docs/guides/recording.md), open **Settings → Output**, set **Output Mode** to **Advanced** and open **Recording**. With **Type** set to **Standard**, choose **QuickSync HEVC (GPU Selection)** under **Video Encoder**, then pick your **Encoding GPU**.
+The first release, v0.1.0, is in preparation. Published Windows x64 packages will appear on [Releases](https://github.com/YaoG722/obs-qsv-multiadapter/releases); developers can already [build from source](docs/guides/build-and-test.md).
 
-[Recording and Replay Buffer](docs/guides/recording.md#recording-and-replay-buffer) · [Encoder settings](docs/guides/recording.md#encoder-settings) · [Troubleshooting](docs/guides/recording.md#troubleshooting)
+**Install:** Close OBS and extract the plugin ZIP. Copy the entire `obs-qsv-multiadapter` folder to `%ProgramData%\obs-studio\plugins` (standard installation), or the `plugins` folder at the OBS root (Portable mode).
+
+**Configure:** In OBS, go to **Settings → Output → Advanced → Recording**. Set Type to Standard, choose **QuickSync HEVC (GPU Selection)** as the video encoder, and select an **Encoding GPU**. Use NV12 and an SDR color space in the Advanced video settings.
+
+<p align="center">
+  <img src="docs/images/encoding-gpu.en-US.jpg" alt="OBS Advanced recording settings with QuickSync HEVC (GPU Selection) and the Encoding GPU menu showing Intel UHD Graphics 770 and Intel Arc B580" width="760">
+</p>
+
+Start recording as usual, or enable Replay Buffer. See the [recording guide](docs/guides/recording.md) for installation details, encoder settings, troubleshooting and uninstalling.
 
 ## Compatibility
 
-- Windows x64, OBS Studio 33 or later, and an Intel GPU with hardware HEVC encoding available through its Intel VPL 2.x driver runtime.
-- HEVC Main with 8-bit SDR video in NV12 format. For H.264, AV1, 10-bit video or HDR, choose another encoder that supports your format.
-- Tested on Windows 11 with OBS Studio 33.0.3 at 2560 × 1440, 60 fps. An Arc B580 rendered the scenes and either the B580 or UHD Graphics 770 encoded recordings and replays in Hybrid MP4 with four AAC tracks.
+| | Requirements and support |
+| --- | --- |
+| Platform | Windows x64 · OBS Studio 33 or later |
+| Hardware | Intel GPU and driver with a VPL 2.x hardware HEVC implementation |
+| Video | HEVC Main · 8-bit SDR · NV12 |
+| Output | Local recording and Replay Buffer |
 
-## Development
+The development and verification baseline is OBS Studio 33.0.3 on Windows 11 with an Intel Arc B580 and UHD Graphics 770, tested with both same-adapter and cross-adapter 1440p60 HEVC recording and multitrack Hybrid MP4 replays. Other device combinations and OBS versions may behave differently.
 
-[Architecture](docs/architecture.md) · [OBS settings and VPL parameters](docs/guides/encoder-settings.md) · [Research and design decisions](docs/README.md) · [Contributing](CONTRIBUTING.md)
+H.264, AV1, Main10 and HDR are not available in this version. Streaming has not been validated; live bitrate changes are not supported.
 
-[GPL-2.0-or-later](LICENSE) · [Third-party notices](NOTICE.txt)
+## Under the hood
+
+The encoder binds a hardware session to the selected physical adapter and uses VPL-managed encoding surfaces. When the render and encoding GPUs are the same, the plugin follows OBS's shared-texture approach, synchronizing access and copying the frame on the GPU. Across adapters, it currently uses a delayed staging readback and upload, managed within the plugin rather than OBS's ordinary frame delivery path.
+
+Both paths share the same VPL 2.x encoding backend and parameter model. Transferring frames between GPUs adds overhead, so offloading encoding does not guarantee higher game frame rates. Improving cross-adapter delivery and the encoding implementation remains an ongoing area of research.
+
+[Architecture](docs/architecture.md) · [Encoder parameter mapping](docs/guides/encoder-settings.md) · [Research and performance evidence](docs/README.md)
+
+## Documentation & contributing
+
+| | |
+| --- | --- |
+| Using the plugin | [Recording and Replay Buffer guide](docs/guides/recording.md) |
+| Building and testing | [Build and distribution guide](docs/guides/build-and-test.md) |
+| Development and research | [Documentation index](docs/README.md) |
+| Feedback | [Issues](https://github.com/YaoG722/obs-qsv-multiadapter/issues) · [Contributing](CONTRIBUTING.md) |
+
+## License
+
+[GPL-2.0-or-later](LICENSE). See [NOTICE](NOTICE.txt) for third-party attribution and licenses.
+
+An independent project; not affiliated with or endorsed by Intel or the OBS Project.

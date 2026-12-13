@@ -1,10 +1,10 @@
-# Record with a specific Intel GPU in OBS
+# Recording and Replay Buffer guide
 
 [Project home](../../README.md) · [简体中文](recording.zh-CN.md)
 
 ## Installation
 
-v0.1.0 is pending release. Once published, download `obs-qsv-multiadapter-0.1.0-windows-x64.zip` from [Releases](https://github.com/YaoG722/obs-qsv-multiadapter/releases). The separate source archive is for building the plugin.
+Get the Windows x64 plugin package from [Releases](https://github.com/YaoG722/obs-qsv-multiadapter/releases) (the first release is in preparation). Choose the archive ending in `windows-x64.zip`; the companion `source.zip` is for building the plugin.
 
 Exit OBS, including any instance in the system tray. Extract the ZIP and copy the entire `obs-qsv-multiadapter` folder into the location below. Create the `plugins` folder if needed.
 
@@ -13,11 +13,22 @@ Exit OBS, including any instance in the system tray. Extract the ZIP and copy th
 | Standard installation | Enter `%ProgramData%\obs-studio\plugins` in the File Explorer address bar. |
 | Portable mode | Use `plugins` in the OBS portable folder, alongside `bin`, `core` and `data`. |
 
-Windows may ask for administrator permission to copy files into `%ProgramData%`. Open `plugins\obs-qsv-multiadapter`. You should see `obs-qsv-multiadapter.dll` and the `data` folder side by side. Keep the accompanying text files.
+Windows may ask for administrator permission to copy files into `%ProgramData%`. The installed folder should look like this. Keep the accompanying license and other text files.
+
+```text
+plugins/
+└── obs-qsv-multiadapter/
+    ├── obs-qsv-multiadapter.dll
+    ├── data/
+    │   └── locale/
+    └── …
+```
 
 The plugin requires the x64 Visual C++ runtime. If OBS reports a missing `MSVCP140` or `VCRUNTIME140` DLL, install or update the [Microsoft Visual C++ v14 Redistributable for x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170) and restart OBS.
 
 ## Recording and Replay Buffer
+
+### Configure recording
 
 These steps cover local recording and Replay Buffer. Streaming has not been tested. Your service and output settings determine whether OBS offers HEVC for streaming. The plugin cannot change bitrate during a stream.
 
@@ -28,11 +39,13 @@ These steps cover local recording and Replay Buffer. Streaming has not been test
 
 The first time you use the plugin, it preselects the OBS rendering GPU if it supports Intel HEVC encoding through VPL. If OBS renders on Arc and you want integrated graphics to encode, select the integrated GPU here. Stop recording and Replay Buffer before changing GPUs.
 
-**To save recent gameplay**, select **Enable Replay Buffer** under **Settings → Output → Replay Buffer**. Set **Maximum Replay Time** and, when shown, **Maximum Memory**. Click **Start Replay Buffer** in the main window. After the moment you want to keep, click **Save Replay** beside the buffer control or assign a shortcut in **Settings → Hotkeys**. Replay Buffer uses the recording encoder selected above.
+### Use Replay Buffer
+
+To save recent gameplay, select **Enable Replay Buffer** under **Settings → Output → Replay Buffer**. Set **Maximum Replay Time** and, when shown, **Maximum Memory**. Click **Start Replay Buffer** in the main window. After the moment you want to keep, click **Save Replay** beside the buffer control or assign a shortcut in **Settings → Hotkeys**. Replay Buffer uses the recording encoder selected above.
 
 ## Encoder settings
 
-For local recordings, try **ICQ** with **ICQ Quality 23**, **TU4 (Balanced)** and **Low Power → Auto**. Lower the ICQ value if fine details look soft, or raise it if files are too large. Try a similar scene again after switching GPUs.
+The general defaults follow the built-in QSV encoder. For local recordings, try **ICQ** with **ICQ Quality 23**, **TU4 (Balanced)** and **Low Power → Auto**. Lower the ICQ value if fine details look soft, or raise it if files are too large. Try a similar scene again after switching GPUs.
 
 | Rate Control | What to set |
 |---|---|
@@ -48,9 +61,11 @@ Both bitrate fields accept 50–200000 Kbps. Switching modes hides the fields yo
 | Target Usage | TU1 favors quality, TU7 favors speed and the default TU4 balances both. |
 | Profile | HEVC Main is the only option for this 8-bit SDR encoder. |
 | Keyframe Interval | The default 0 requests 240 frames, about four seconds at 60 fps. Enter 1–20 for an interval in seconds. |
-| Latency | With CBR or VBR, Normal (default) requests 60 frames of lookahead and Low requests 30. The driver may adjust this. With ICQ or CQP, both settings work the same way. Ultra-low requests an asynchronous depth of 1 instead of 4. Actual delay also depends on frame reordering and output buffering. |
+| Latency | With CBR or VBR, Normal (default) requests 60 frames of lookahead and Low requests 30. The driver may adjust this. With ICQ or CQP, both request the same encoder parameters. Ultra-low requests an asynchronous depth of 1 instead of 4. Actual delay also depends on frame reordering and output buffering. |
 | B Frames | Choose 0–3, initially 3. B frames can improve compression and add delay. |
 | Low Power | Keep Auto to try Low Power first. It can substantially increase throughput on some GPUs and may change file size. |
+
+<!-- Add encoder-settings.en-US.png here with a caption identifying the default CBR example. -->
 
 ## Troubleshooting
 
