@@ -32,3 +32,26 @@ Use Settings → Output → Advanced → Recording. The plugin provides one mult
 Confirm the loaded module path and DLL SHA-256 against the build under test. In the OBS log check the actual input mode, selected target, render adapter, binding result and negotiated parameters. A process can find an older plugin in another directory. The experimental cross-adapter DLL has its own build procedure and encoder identity. [Cross-adapter reproduction](../research/cross-adapter/09-cross-adapter-delivery.md)
 
 For Hybrid MP4 and four-track native replay, verify a recording and a saved replay separately. Check HEVC decode through the last packet, monotonic DTS per track and audio durations. For a shared encoder, check that the remaining output continues after stopping one. A restart after save is complete when the next buffer is active and can save another file. The candidate has passed two short representative saves, moves and event-driven restarts using the full Smart Replay Mover script. Large files near the configured capacity and prolonged daily use still require their own verification. [Candidate evidence](../research/cross-adapter/production-candidate.md) [Portable commands and checks](../../tests/integration/README.md) · [Frontend replay experiment](../research/cross-adapter/09-cross-adapter-delivery.md#frontend-replay-events-on-the-frozen-cross-adapter-dll)
+
+## Distribution
+
+Use a fresh build directory per candidate. The CMake project version supplies the DLL version and startup log. Set QSV_MA_REVISION to the full clean source commit at configure time. Omit it for local development. Never reuse a cached release revision for a changed tree.
+
+To generate the import library from the matching **official Portable x64** binary, use an x64 developer PowerShell at the source root. The following example expects an extracted OBS 33.0.3 ZIP in _sandbox/obs-clean. Use a new imports directory for this step.
+
+```powershell
+$ErrorActionPreference = "Stop"
+New-Item -ItemType Directory _sandbox/imports
+$names = dumpbin /nologo /exports _sandbox/obs-clean/bin/64bit/obs.dll |
+    ForEach-Object { if ($_ -match '^\s+\d+\s+[\dA-F]+\s+[\dA-F]+\s+(\w+)') { $Matches[1] } }
+if ($LASTEXITCODE -or $names -notcontains "obs_register_encoder_s") { throw "Check obs.dll" }
+@("LIBRARY obs", "EXPORTS") + $names | Set-Content _sandbox/imports/obs.def -Encoding ascii
+lib /nologo /machine:x64 /def:_sandbox/imports/obs.def /out:_sandbox/imports/obs.lib
+if ($LASTEXITCODE) { throw "Import library generation failed" }
+```
+
+For an approved build, record the source and dependency hashes, compiler, SDK, flags and SHA-256 of the loaded DLL. Inspect dumpbin /exports /dependents and the version resource. Expect OBS module entry points, obs.dll, Windows system libraries and the x64 Visual C++ runtime (MSVCP140, VCRUNTIME140, VCRUNTIME140_1 and UCRT on the review build). The dispatcher is static. The Intel driver supplies the hardware runtime separately.
+
+Package one plugin folder with DLL, both locale files, [GPL text](../../LICENSE), the [Intel MIT notice](https://github.com/intel/libvpl/blob/ec718e8ede859f16d29c3cdeba3a3025031bc83d/LICENSE) and [upstream notices](https://github.com/intel/libvpl/blob/ec718e8ede859f16d29c3cdeba3a3025031bc83d/third-party-programs.txt). Exclude OBS binaries, drivers, runtime DLLs, test data and debug files. Verify the extracted package in Portable OBS.
+
+Provide a companion source archive alongside the Windows ZIP with the exact plugin tree including build and installation instructions, the pinned dispatcher source and the matching OBS headers and license. Include dependency revisions and the import library recipe above. The automatic project archive omits these external trees. Rebuild from the companion archive before publishing. Supply SHA-256 checksums for both archives. Keep published assets immutable and use a new version for fixes.

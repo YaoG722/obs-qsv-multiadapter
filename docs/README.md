@@ -1,6 +1,14 @@
 # 项目文档
 
-从正在解决的问题进入。顶层 README 标明 main、研究构建和已验收生产基线的范围。正式规格已包含统一入口和跨卡交付，见 [PR #6 归档](../openspec\changes\archive\2026-12-13-integrate-cross-adapter-staging/tasks.md)。
+## 快速使用
+
+本插件让 OBS 保持当前渲染 GPU，同时指定另一张 Intel GPU 或同卡执行 HEVC 编码。0.1.0 正在审查，尚未发布。建议先在 Windows x64 的 OBS 33.0.3 便携副本试用。关闭 OBS，把构建得到的整个 obs-qsv-multiadapter 文件夹放到便携根目录的 plugins 下，确保 DLL 与 data 同级。
+
+在「设置 → 高级」使用 NV12、8 位 SDR，在「输出 → 高级 → 录像」选择标准录像和 **QuickSync HEVC (多适配器)**，按型号和 PCI 地址选定 Intel 编码 GPU。应用后重开核对，先短录并播放，再试回放。若启动失败，检查 OBS 日志中的 obs-qsv-ma、设备选择和视频格式，先关闭输出缩放排查。卸载前切回官方编码器，退出 OBS 后移走本插件目录即可。
+
+目前只支持 HEVC Main。同卡走 GPU 复制，跨卡有回读上传成本。实际验证以 B580 渲染、B580 或 UHD 770 编码为主。换卡后同一 ICQ 可能产生不同文件大小。详见[参数映射与协商](guides/encoder-settings.md)。
+
+正式规格已包含统一入口和跨卡交付，见 [PR #6 归档](../openspec/changes/archive/2026-12-13-integrate-cross-adapter-staging/tasks.md)。
 
 | 我想了解 | 从这里开始 |
 |---|---|
