@@ -1,8 +1,8 @@
-# 两块 Intel GPU，为什么会出现三个 Intel 适配器？
+# Intel GPU 枚举、设备绑定与会话管理
 
-Windows 可以为同一块显卡列出多个显示适配器。编码器需要回答两个不同的问题。当前进程里，哪个 VPL 实现能使用指定设备？下次启动 OBS 时，怎样找到用户保存的那块卡？
+Windows 的显示适配器枚举结果与物理 GPU 并不总是一一对应。设备选择需要分别解决运行时的 VPL 实现绑定与跨进程的设备身份持久化。本文记录设备枚举、会话绑定及资源生命周期的实验依据。
 
-## 从两张列表找到物理设备
+## DXGI 与 VPL 设备枚举
 
 在 Windows 11、i5-14600K 和 Arc B580 上运行[枚举探针](../../experiments/vpl-probe/README.md)，得到下面的对应关系。此轮 B580、UHD 驱动分别为 32.0.101.9175、32.0.101.7095。序号只表示当次枚举次序。
 
@@ -13,19 +13,19 @@ Windows 可以为同一块显卡列出多个显示适配器。编码器需要回
 | 2 · 同名 B580 显示副本 | 无 | 名称和型号与第一项相同，LUID 不同 |
 | 3 · Microsoft Basic Render Driver | 无 | 软件适配器 |
 
-只按名称去重可能藏掉第二块同型号的真卡，要求显示输出又会漏掉专门用来编码的核显。插件从硬件 VPL 实现出发，核对 DXGI 身份。即便一个 LUID 有多个实现，也要保留能实际建会话的实现索引和对应能力。把多个实现支持的格式取并集，可能让列表承诺所选会话做不到的事。
+按名称去重可能遗漏同型号的其他物理 GPU；要求设备连接显示器则可能排除专用于编码的核显。插件以 VPL 硬件实现为起点匹配 DXGI 设备。同一 LUID 对应多个实现时，需保留可用于创建会话的实现索引及其各自的能力，避免将多个实现的能力并集误作单个会话的能力。
 
-LUID 适合在一次运行中比较源与目标，重启后可能改变。配置保存厂商、设备、子系统和 PCI 地址。解析时先找精确身份，再检查 HEVC 能力。设想两块同型号显卡，其中保存的那块不再提供 HEVC。如果先过滤掉它，剩下的一块就会看起来像唯一匹配。只有原地址失配且型号唯一时，才允许带警告重新匹配。详见[解析代码](../../src/vpl-runtime.cpp)和[设备选择规格](../../openspec/specs/adapter-selection/spec.md)。
+LUID 用于运行时比较源设备与目标设备，系统重启后可能改变。持久化配置保存厂商、设备、子系统和 PCI 地址。解析时先匹配物理身份，再检查 HEVC 能力；若先过滤能力不满足的设备，可能将另一块同型号 GPU 错误识别为唯一匹配。仅在原地址失配且型号匹配唯一时允许重新匹配，并记录警告。详见[解析代码](../../src/vpl-runtime.cpp)和[设备选择规格](../../openspec/specs/adapter-selection/spec.md)。
 
-## 从列表到实际会话
+## VPL 会话绑定
 
-[OBS 33.0.3 的 Windows QSV 后端](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/plugins/obs-qsv11/common_utils_windows.cpp#L24-L100)也调用 MFXLoad 和 MFXCreateSession。它按适配器顺序推导实现索引，视频显存分支注册外部分配器。构造编码器对象时还会[临时创建会话查询版本](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/plugins/obs-qsv11/QSV_Encoder_Internal.cpp#L91-L124)。单看这里的索引 0 会误读实际编码会话的选择。
+[OBS 33.0.3 的 Windows QSV 后端](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/plugins/obs-qsv11/common_utils_windows.cpp#L24-L100)也调用 MFXLoad 和 MFXCreateSession。它按适配器顺序推导实现索引，视频显存分支注册外部分配器。构造编码器对象时还会[临时创建会话查询版本](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/plugins/obs-qsv11/QSV_Encoder_Internal.cpp#L91-L124)。该临时会话使用的索引 0 不代表实际编码会话的设备选择。
 
 插件按用户指定的设备确定实现，创建对应的 D3D11 设备，核对 LUID 并将设备交给 VPL，再通过 QueryPlatform 校验平台。运行时提供内部编码表面。[宿主测试](../../tests/integration/obs_host_test.cpp)还覆盖了设备键保存、失效、与官方编码器同时运行和两种停止次序。早期三秒切卡对照中，切换目标后，进程的 GPU 节点活动也转到了对应的物理设备。节点编号本身不能识别编码引擎。
 
-## 为什么只共享加载器
+## 加载器与设备的生命周期
 
-频繁重启回放会反复创建编码器。把加载器、会话、设备的寿命拆开测试，可以区分一次初始化成本与每次启动都会增加的占用。
+回放缓存反复启停涉及编码器的多次创建和销毁。通过分别控制加载器、会话和 D3D11 设备的生命周期，可区分一次性初始化开销与随实例创建累积的资源占用。
 
 | 实验 | 观察 |
 |---|---|
@@ -37,10 +37,10 @@ LUID 适合在一次运行中比较源与目标，重启后可能改变。配置
 
 这些组合支持[模块级加载器和实例级设备](../adr/0001-vpl-device-binding.md)。加载器的过滤条件会累积，因此只设置一次 Intel 硬件与 D3D11 通用条件，串行保护枚举和会话创建。会话使用自己的设备和上下文。上述差异未定位到具体驱动分配点。完整 OBS 进程还会创建输出线程，需用[相同输入方式的对照](output-lifecycle.md)另行判断。
 
-## 编码能力要分层判断
+## 硬件编码能力与参数协商
 
 在两个设备上用 120 帧 NV12、1440p60、HEVC ICQ 28、TU4、B2 比较内部显存表面和系统内存输入。LowPower 请求 On 时，B580 分别为 312.2 和 207.2 fps，UHD 为 211.1 和 115.5 fps。UHD 显存路径另测 TU1、TU4、TU7，分别为 172.6、208.3、527.9 fps。这些数值包含探针的提交与同步方式，不能直接推算 OBS 帧率。
 
 早期探针将 Auto 直接传为 UNKNOWN。UHD 读回 Off，测得 62.2 fps，显式 Off 为 62.8 fps。B580 即使请求 Off 也读回 On。因而插件的自动策略优先请求 On。[当前后端对照](../guides/encoder-settings.md#low-power-on-uhd-770)还测到文件体积的变化。两轮输入与计时不同。
 
-单独的 12 帧能力探针能在两卡上初始化并输出 AVC 和 HEVC Main10，AV1 只在 B580 成功。CBR 前瞻 30 在 UHD 成功，在 B580 初始化返回 −2。前者只说明所测运行时的能力，接入 OBS 仍涉及输入、参数集、色彩与封装。后者说明同为 HEVC 也需要核对[协商结果](../guides/encoder-settings.md)。
+单独的 12 帧能力探针能在两卡上初始化并输出 AVC 和 HEVC Main10，AV1 只在 B580 成功。CBR 前瞻 30 在 UHD 成功，在 B580 初始化返回 −2。能力探针验证的是所测运行时的编码能力；接入 OBS 还需处理输入格式、参数集、色彩与封装。不同设备对 HEVC 参数的支持也存在差异，需核对[协商结果](../guides/encoder-settings.md)。

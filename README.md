@@ -36,7 +36,7 @@ Choose the encoding GPU directly in OBS, use familiar QSV settings, and switch b
    | Standard | `%ProgramData%\obs-studio\plugins` |
    | Portable | `plugins` at the OBS root |
 
-3. In OBS, open **Settings → Output**, select **Advanced** output mode, and choose **QuickSync HEVC (GPU Selection)** as the video encoder. Select the desired **Encoding GPU** in Encoder Settings.
+3. In OBS, set the color format to NV12 and select an SDR color space under **Settings → Advanced → Video**. Open **Settings → Output**, select **Advanced** output mode, and choose **QuickSync HEVC (GPU Selection)** as the video encoder. Select the desired **Encoding GPU** in Encoder Settings.
 
 <p align="center">
   <img src="docs/images/encoding-gpu.en-US.png" alt="QuickSync HEVC (GPU Selection) in OBS with Intel UHD Graphics 770 and Intel Arc B580 available in the Encoding GPU list" width="820">
@@ -52,6 +52,8 @@ See the [user guide](docs/guides/user-guide.md) for video format requirements, e
 | OBS Studio | 33 or later |
 | Encoding device | Intel GPU with a VPL 2.x hardware HEVC implementation and compatible drivers |
 | Video format | HEVC Main · 8-bit SDR · NV12 |
+
+Tested with OBS Studio 33.0.3 on Windows 11, using Intel Arc B580 and UHD Graphics 770 for same-adapter and cross-adapter encoding, including recording, Replay Buffer and SRT streaming.
 
 Use an output format or streaming service that supports HEVC. The encoder supports CBR, VBR, CQP and ICQ; on-the-fly bitrate adjustment is not available.
 

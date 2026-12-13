@@ -36,7 +36,7 @@ OBS 已经支持在 NVIDIA 或 AMD 独显搭配 Intel 核显的系统中使用 Q
    | 常规安装 | `%ProgramData%\obs-studio\plugins` |
    | 便携模式 | OBS 根目录下的 `plugins` |
 
-3. 打开 OBS 的 **设置 → 输出**，将输出模式设为 **高级**，视频编码器选择 **QuickSync HEVC（可指定 GPU）**，然后在编码器设置中选择所需的 **编码 GPU**。
+3. 在 OBS 的 **设置 → 高级 → 视频** 中使用 NV12 和 SDR 色彩空间。打开 **设置 → 输出**，将输出模式设为 **高级**，视频编码器选择 **QuickSync HEVC（可指定 GPU）**，然后在编码器设置中选择所需的 **编码 GPU**。
 
 <p align="center">
   <img src="docs/images/encoding-gpu.zh-CN.png" alt="OBS 中的 QuickSync HEVC（可指定 GPU）编码器，编码 GPU 列表包含 Intel UHD Graphics 770 和 Intel Arc B580" width="820">
@@ -52,6 +52,8 @@ OBS 已经支持在 NVIDIA 或 AMD 独显搭配 Intel 核显的系统中使用 Q
 | OBS Studio | 33 及以上版本 |
 | 编码设备 | 支持通过 Intel VPL 2.x 进行 HEVC 硬件编码的 Intel GPU 及兼容驱动 |
 | 视频格式 | HEVC Main · 8 位 SDR · NV12 |
+
+已在 Windows 11、OBS Studio 33.0.3、Intel Arc B580 与 UHD Graphics 770 环境中验证同卡和跨卡编码，包括录制、回放缓存及 SRT 直播输出。
 
 请选择支持 HEVC 的录像格式或直播服务。编码器支持 CBR、VBR、CQP 和 ICQ，暂不支持运行期间动态调整码率。
 
