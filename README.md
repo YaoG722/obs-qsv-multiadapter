@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/YaoG722/obs-qsv-multiadapter/releases"><strong>Download</strong></a> ·
-  <a href="docs/guides/recording.md">User guide</a> ·
+  <a href="docs/guides/user-guide.md">User guide</a> ·
   English · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
@@ -39,10 +39,10 @@ Choose the encoding GPU directly in OBS, use familiar QSV settings, and switch b
 3. In OBS, open **Settings → Output**, select **Advanced** output mode, and choose **QuickSync HEVC (GPU Selection)** as the video encoder. Select the desired **Encoding GPU** in Encoder Settings.
 
 <p align="center">
-  <img src="docs/images/encoding-gpu.en-US.jpg" alt="QuickSync HEVC (GPU Selection) in OBS with Intel UHD Graphics 770 and Intel Arc B580 available in the Encoding GPU list" width="820">
+  <img src="docs/images/encoding-gpu.en-US.png" alt="QuickSync HEVC (GPU Selection) in OBS with Intel UHD Graphics 770 and Intel Arc B580 available in the Encoding GPU list" width="820">
 </p>
 
-See the [user guide](docs/guides/recording.md) for video format requirements, encoder settings, streaming and recording configuration, and troubleshooting.
+See the [user guide](docs/guides/user-guide.md) for video format requirements, encoder settings, streaming and recording configuration, and troubleshooting.
 
 ## Compatibility
 
@@ -65,7 +65,7 @@ Read more in the [architecture documentation](docs/architecture.md).
 
 ## Documentation & development
 
-- [User guide](docs/guides/recording.md) — installation, configuration and troubleshooting
+- [User guide](docs/guides/user-guide.md) — installation, configuration and troubleshooting
 - [Architecture](docs/architecture.md) — device binding, frame delivery and the encoding backend
 - [Build from source](docs/guides/build-and-test.md) — development and distribution
 - [Documentation index](docs/README.md) — technical reference and research

@@ -1,6 +1,6 @@
 # 文档与研究索引
 
-[English home](../README.md) · [中文首页](../README.zh-CN.md) · [Recording guide](guides/recording.md) · [录制与回放指南](guides/recording.zh-CN.md)
+[English home](../README.md) · [中文首页](../README.zh-CN.md) · [User guide](guides/user-guide.md) · [使用指南](guides/user-guide.zh-CN.md)
 
 ## 开发与验证
 

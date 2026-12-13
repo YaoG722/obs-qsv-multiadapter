@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/YaoG722/obs-qsv-multiadapter/releases"><strong>下载</strong></a> ·
-  <a href="docs/guides/recording.zh-CN.md">使用指南</a> ·
+  <a href="docs/guides/user-guide.zh-CN.md">使用指南</a> ·
   <a href="README.md">English</a> · 简体中文
 </p>
 
@@ -39,10 +39,10 @@ OBS 已经支持在 NVIDIA 或 AMD 独显搭配 Intel 核显的系统中使用 Q
 3. 打开 OBS 的 **设置 → 输出**，将输出模式设为 **高级**，视频编码器选择 **QuickSync HEVC（可指定 GPU）**，然后在编码器设置中选择所需的 **编码 GPU**。
 
 <p align="center">
-  <img src="docs/images/encoding-gpu.zh-CN.jpg" alt="OBS 中的 QuickSync HEVC（可指定 GPU）编码器，编码 GPU 列表包含 Intel UHD Graphics 770 和 Intel Arc B580" width="820">
+  <img src="docs/images/encoding-gpu.zh-CN.png" alt="OBS 中的 QuickSync HEVC（可指定 GPU）编码器，编码 GPU 列表包含 Intel UHD Graphics 770 和 Intel Arc B580" width="820">
 </p>
 
-有关视频格式要求、编码参数、直播与录制配置以及常见问题，请参阅[使用指南](docs/guides/recording.zh-CN.md)。
+有关视频格式要求、编码参数、直播与录制配置以及常见问题，请参阅[使用指南](docs/guides/user-guide.zh-CN.md)。
 
 ## 兼容性
 
@@ -65,7 +65,7 @@ OBS 已经支持在 NVIDIA 或 AMD 独显搭配 Intel 核显的系统中使用 Q
 
 ## 文档与开发
 
-- [使用指南](docs/guides/recording.zh-CN.md) — 安装、配置与故障排查
+- [使用指南](docs/guides/user-guide.zh-CN.md) — 安装、配置与故障排查
 - [编码架构](docs/architecture.md) — 设备绑定、帧交付与编码后端
 - [从源码构建](docs/guides/build-and-test.md) — 开发与分发
 - [文档索引](docs/README.md) — 技术参考与研究资料

@@ -1,6 +1,6 @@
 # Contributing
 
-For recording issues, give the smallest reproducible example and describe what you expected. Include OBS and plugin versions, Windows build, GPU models and drivers, render GPU, selected encoder GPU, output type, resolution, frame rate, color format, scaling and encoder settings. Indicate whether recording and replay fail separately. Relevant log lines around `obs-qsv-ma` and the first error usually help more than a long trace.
+For encoder issues, give the smallest reproducible example and describe what you expected. Include OBS and plugin versions, Windows build, GPU models and drivers, render GPU, selected encoder GPU, output type, resolution, frame rate, color format, scaling and encoder settings. Indicate which outputs fail when used separately or together. Relevant log lines around `obs-qsv-ma` and the first error usually help more than a long trace.
 
 Review logs locally. Remove credentials, usernames, paths, hostnames, private scene names and URLs. For suspected vulnerabilities, use GitHub’s private reporting option when available. Otherwise, open an issue asking for a private contact and leave out technical details.
 

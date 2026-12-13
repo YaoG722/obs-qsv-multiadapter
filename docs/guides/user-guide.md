@@ -1,6 +1,6 @@
 # User guide
 
-[Project home](../../README.md) · [简体中文](recording.zh-CN.md)
+[Project home](../../README.md) · [简体中文](user-guide.zh-CN.md)
 
 ## Install the plugin
 
@@ -37,7 +37,7 @@ The GPU list identifies integrated (iGPU) and discrete (dGPU) graphics. PCI addr
 
 | Output | Where to configure the encoder |
 | --- | --- |
-| Streaming | **Output → Streaming**. Select a streaming service and protocol that accept HEVC. |
+| Streaming | Choose a service and protocol that accept HEVC under **Settings → Stream**, then select the encoder under **Output → Streaming**. |
 | Recording | **Output → Recording**. Use Standard recording and a HEVC-compatible container, such as Hybrid MP4 or MKV. |
 | Replay Buffer | Uses the recording encoder. If recording is set to use the stream encoder, it uses that encoder instead. |
 
@@ -46,6 +46,8 @@ For streaming, follow your service's bitrate and keyframe interval requirements.
 ## Encoder settings
 
 The general defaults follow OBS's built-in QSV encoder. Choose a rate control mode based on the output and adjust the remaining settings as needed.
+
+![Default encoder settings with UHD Graphics 770 selected, CBR at 5000 Kbps, TU4, three B frames and Low Power set to Auto](../images/encoder-settings.en-US.png)
 
 ### Rate control
 
@@ -56,7 +58,7 @@ The general defaults follow OBS's built-in QSV encoder. Choose a rate control mo
 | ICQ | Targets visual quality, letting bitrate vary with the content. Range: 1–51; default: 23. |
 | CQP | Sets a base quantization parameter (QP). Range: 1–51; default: 23. |
 
-Both bitrate fields accept 50–200000 Kbps. With VBR, the maximum must be at least the target; a lower maximum is raised to the target for encoding. Short-term bitrate can exceed the requested maximum. Settings that are not used by the selected rate control mode are hidden and retained for later use.
+Both bitrate fields accept 50–200000 Kbps. If the VBR maximum is lower than the target, the plugin requests the target as the peak and keeps your saved value. Short-term bitrate can exceed the requested maximum. Settings that are not used by the selected rate control mode are hidden and retained for later use.
 
 For quality-oriented local recording, ICQ is a useful starting point. Lower ICQ or QP values generally retain more detail and produce larger files. Reassess quality and file size after switching GPUs: equal settings do not necessarily give equal results on different hardware.
 
@@ -67,7 +69,7 @@ For quality-oriented local recording, ICQ is a useful starting point. Lower ICQ 
 | Target Usage | Quality/speed trade-off from TU1 to TU7. TU4 (Balanced) is the default. |
 | Profile | HEVC Main, for 8-bit video. |
 | Keyframe Interval | 0 requests a 240-frame GOP; values 1–20 specify seconds. At 60 fps, 240 frames correspond to four seconds. |
-| Latency | Normal (default) and Low request 60 and 30 lookahead frames respectively in CBR/VBR. With ICQ/CQP, the two request identical encoder settings. Ultra-low reduces asynchronous depth. Actual delay depends on the driver and output configuration. |
+| Latency | Normal (default) and Low request 60 and 30 lookahead frames respectively in CBR/VBR. With ICQ/CQP, the two request identical encoder settings. Ultra-low requests an asynchronous depth of 1 instead of 4 and leaves lookahead at the driver default. Actual delay depends on the driver and output configuration. |
 | B Frames | 0–3, default 3. B frames can improve compression at the cost of frame reordering delay. |
 | Low Power | Auto (recommended) tries low-power encoding first. On some Intel GPUs this substantially improves encoding throughput. |
 
@@ -77,7 +79,7 @@ The driver may adjust requested parameters to match hardware capabilities. For t
 
 **The encoder does not appear.** Make sure OBS is using Advanced output mode and that the selected output supports HEVC. Check the plugin directory for an extra nested folder. Restart OBS and look for `Loading obs-qsv-multiadapter` in the current log.
 
-**The plugin fails to load because a runtime DLL is missing or outdated.** Install or update the [Microsoft Visual C++ Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) and restart OBS.
+**The plugin fails to load because MSVCP140 or VCRUNTIME140 is missing or outdated.** Install or update the [Microsoft Visual C++ v14 Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) and restart OBS.
 
 **A GPU is unavailable or encoding does not start.** Check that Windows detects the selected Intel GPU, that its driver supports hardware HEVC encoding, and that OBS uses NV12 with an SDR color space. If an error refers to texture input, try disabling **Rescale Output**.
 
