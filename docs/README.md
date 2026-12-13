@@ -1,25 +1,21 @@
-# 文档与研究索引
+# Documentation · 文档
 
-[English home](../README.md) · [中文首页](../README.zh-CN.md) · [User guide](guides/user-guide.md) · [使用指南](guides/user-guide.zh-CN.md)
+[English home](../README.md) · [User guide](guides/user-guide.md) · [中文首页](../README.zh-CN.md) · [使用指南](guides/user-guide.zh-CN.md)
 
-## 开发与验证
+## 开发与测试
 
-- [构建、测试和打包](guides/build-and-test.md) · [真实 OBS 集成测试](../tests/integration/README.md)
-- [HEVC 编码架构](architecture.md) · [OBS 配置、VPL 参数和码流验证](guides/encoder-settings.md) · [码率控制与同源画质比较](guides/rate-control.md)
-- 正式规格涵盖[设备选择](../openspec/specs/adapter-selection/spec.md)、[OBS 集成](../openspec/specs/obs-plugin-integration/spec.md)和 [VPL HEVC 编码](../openspec/specs/vpl-hevc-encoding/spec.md)。另见[规格变更与归档](../openspec/changes/)和[贡献指南](../CONTRIBUTING.md)。
+- [Build, test and package on Windows](guides/build-and-test.md) · [Portable OBS, hardware and streaming checks](../tests/integration/README.md) · [Contributing](../CONTRIBUTING.md)
+- [一帧视频怎样经过插件](architecture.md) · [OBS settings, VPL negotiation and bitstream verification](guides/encoder-settings.md)
+- 正式行为规格分为[设备选择](../openspec/specs/adapter-selection/spec.md)、[OBS 接入](../openspec/specs/obs-plugin-integration/spec.md)和 [HEVC 编码](../openspec/specs/vpl-hevc-encoding/spec.md)。实施过程见[变更归档](../openspec/changes/archive/)。
 
-## 设计决策与验证记录
+## 技术研究
 
-- [设备绑定](adr/0001-vpl-device-binding.md) · [同卡纹理](adr/0002-texture-delivery.md) · [跨卡 Staging](adr/0003-cross-adapter-staging.md) · [统一 HEVC 入口与旧配置](adr/0004-hevc-entry.md)
-- [生产候选验证](research/cross-adapter/production-candidate.md)记录硬件、驱动、回放、资源占用、游戏测试和已知限制。[PR #6 验收记录](../openspec/changes/archive/2026-12-13-integrate-cross-adapter-staging/tasks.md) · [后续研究方向](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3)
-
-## 按问题查研究原件
-
-| 研究主题 | 原件和阅读顺序 |
+| 问题 | 相关设计决策 |
 |---|---|
-| 平台与最初选型 | [01 环境、驱动与工作流](research/foundations/01-environment-and-baseline.md)；[02 固定上游源码审计与方案核实](research/foundations/02-ecosystem-and-code-audit.md)；[03 双卡枚举、表面和生命周期实验](research/foundations/03-experiments-and-findings.md)；[04 当时的候选路线与约束](research/foundations/04-architecture-options-and-roadmap.md)。04 的路线顺序是早期判断。 |
-| 普通帧为何在功能验证后退出主线 | [05 P1 后端、宿主、录制与 52 轮对照](research/raw/05-p1-verification-report.md)；[06 构建纠偏、异步后端与低负载复测](research/raw/06-p1.1-architecture-assessment.md)；[07 游戏捕获与空 Raw consumer 的 E/F 实验](research/raw/07-timespy-replay-pilot.md)。三组材料回答功能、工程开销与高负载连续性三个不同问题。 |
-| 同卡交付 | [08 原生表面探针、OBS 集成与阶段验收](research/same-adapter/08-same-adapter-texture-architecture.md)。第 9 节是机制探针，第 10–11 节是集成与候选件，第 12 节记录冻结 DLL 和真实负载。 |
-| 跨卡交付 | [09 Staging 实验记录](research/cross-adapter/09-cross-adapter-delivery.md)按实验顺序保留失败调度、目标上传、启动交叉、同源 ICQ、回放和复现方法；[10 工程复审](research/cross-adapter/10-staging-baseline-review.md)解释证据能支持哪些设计判断。 |
+| [两块 Intel GPU，为什么会出现三个适配器？](research/device-binding.md) | [设备身份与会话寿命](adr/0001-vpl-device-binding.md) |
+| [普通帧交付在哪里等待？同卡为什么使用共享纹理？](research/texture-input.md) | [纹理和内部表面](adr/0002-texture-delivery.md) |
+| [跨卡传递 NV12，为什么只留一帧？](research/cross-adapter.md) | [跨卡 Staging](adr/0003-cross-adapter-staging.md) |
+| [输出停止后，帧和资源去了哪里？](research/output-lifecycle.md) | [统一 HEVC 入口](adr/0004-hevc-entry.md) |
+| [相同 ICQ 换卡后为什么体积不同？](guides/rate-control.md) | [同源实验方法](../experiments/cross-adapter/README.md#identical-input-comparison) |
 
-报告号用于识别既有引用。后续研究放入相应主题，用问题或实验命名；新的结论可链接原实验的修正依据。文档维护分工见 [AGENTS.md](../AGENTS.md)。
+需要复核早期数据时，可查阅[原始研究记录和构建身份](https://github.com/YaoG722/obs-qsv-multiadapter/tree/b9aa66e915f5e20513258772e0985bee919ff520/docs/research)。[后续研究议题](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3)

@@ -4,7 +4,7 @@ This is an implementation and verification guide. [OpenSpec](../../openspec/spec
 
 ## What survives a settings change
 
-Advanced standard recording stores encoder settings in the selected OBS profile’s recordEncoder.json. Defaults need not appear in the file. The rate-control callback changes visibility and leaves inactive values alone. Verify Apply, Cancel and reopening in OBS separately from backend tests. Simple Output has a [built-in selection list](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/frontend/settings/OBSBasicSettings.cpp#L4908), so use Advanced. A streaming service can filter codecs or impose its own constraints. Runtime bitrate reset is unavailable.
+[Advanced Output](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/frontend/utility/AdvancedOutput.cpp) uses `AdvOut/Encoder` and `streamEncoder.json` for streaming, and `AdvOut/RecEncoder` and `recordEncoder.json` for a separate standard recording encoder. With `RecEncoder=none`, recording and Replay Buffer use the stream encoder. Defaults need not appear in the file. The rate-control callback changes visibility and leaves inactive values alone. Verify Apply, Cancel and reopening in OBS separately from backend tests. Simple Output has a [built-in selection list](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/frontend/settings/OBSBasicSettings.cpp#L4908), so use Advanced. A streaming service can filter codecs or impose its own constraints. Runtime bitrate reset is unavailable.
 
 | OBS key and default | Request and interpretation |
 |---|---|
@@ -16,9 +16,9 @@ Advanced standard recording stores encoder settings in the selected OBS profile�
 | target_usage, TU4 | TU1 through TU7 request a quality to speed tradeoff. Check the returned TU. Presets can map differently on different GPUs. |
 | keyint_sec, 0 | Request 240 frames at zero. For 1–20 seconds round seconds × effective FPS to nearest, bounded to 1–65535. Official code truncates. At 60000/1001 one second gives 60 vs 59. [obs_encoder_video](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/libobs/obs-encoder.c#L1269) supplies the divisor override already. |
 | bframes, 3 | 0–3 requests GopRefDist of 1–4. Request pyramid references above one B frame. HEVC IdrInterval=1 requests IDR at each I frame. Inspect actual NAL types and frame order before inferring cadence. |
-| repeat_headers, false | Creation-time setting, no UI. RepeatPPS and packet-level IDR header handling serve different purposes. Check VPS/SPS/PPS in extra data and independent decoding from later IDRs when enabled. |
+| repeat_headers, false | Creation-time setting, no UI. The [custom SRT service](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/plugins/rtmp-services/rtmp-custom.c#L128-L143) enables it. RepeatPPS and packet-level IDR header handling serve different purposes. Check VPS/SPS/PPS in extra data and independent decoding from later IDRs when enabled. |
 | latency, normal | Ultra-low requests AsyncDepth 1 and LookAheadDepth 0. Low and Normal request depth 4 with CBR/VBR lookahead 30 and 60 respectively. Both request 0 for ICQ/CQP. Retaining all three preserves the selection across mode changes. Zero asks for the implementation default. End-to-end delay also depends on reordering, delivery and output. |
-| low_power, auto | VPL defines a hint. Auto tries ON first, then may try UNKNOWN. Explicit on/off retain the requested hint through retries. An override under hardware acceleration warns and continues. [UHD measurements](../research/raw/06-p1.1-architecture-assessment.md) inform the preference on this host. |
+| low_power, auto | VPL defines a hint. Auto tries ON first, then may try UNKNOWN. Explicit on/off retain the requested hint through retries. An override under hardware acceleration warns and continues. [UHD measurements](../research/device-binding.md) inform the preference on this host. |
 
 Unknown rate control, TU, latency and power strings currently fall back to CBR, TU4, Normal and Auto respectively. The parser compares ignoring case. Invalid **active** numbers fail validation. A malformed profile can therefore produce a valid but unintended request. Decide how to handle invalid enums before changing compatibility. Avoid silently rewriting saved settings.
 
@@ -30,7 +30,7 @@ Query outputs feed Init. Official HEVC lookahead is conditional on LowPower. Thi
 
 Check Main, 8-bit 4:2:0, dimensions, range and color with ffprobe. Default/709 maps to 1/1/1, 601 to 6/6/6 and sRGB to 1/13/1 for primaries/transfer/matrix. Full range sets VideoFullRange. PQ and HLG are rejected. Match decoded frame count, keyframes, timestamps and color against the input. A file alone cannot prove device binding, power hint, TU or ICQ.
 
-## Short checks on 2026-12-13
+## Reading negotiated values
 
 Build `e08aec4`, Windows x64, B580 32.0.101.9261 and UHD 770 32.0.101.7095. Using [RunEncodeCase](../../tests/hw_matrix_tests.cpp) with 40 generated frames per case on each adapter, 1920×1080 at 60000/1001, TU4, B3, one second, Normal and Auto, both returned GOP 60 and Main. All six drained streams decoded with FFmpeg using -xerror.
 
@@ -52,4 +52,4 @@ On 2026-12-13, the same Release backend from `e08aec4` encoded 120 synthetic NV1
 | Off | Off | 91.8 | 4,322,486 |
 | On | On | 121.9 | 6,276,497 |
 
-All three runs returned 120 packets and decoded without errors. Auto and On produced byte-identical HEVC files. On increased throughput by 33% and packet bytes by 45% versus Off in this sample. A single run per setting cannot establish a speed difference between Auto and On. This test excludes OBS delivery, startup and input generation. It did not measure visual quality, power draw or game performance. The [earlier probe](../research/foundations/03-experiments-and-findings.md) used different input and timing. Its AUTO passed UNKNOWN directly to VPL, while the plugin tries ON first.
+All three runs returned 120 packets and decoded without errors. Auto and On produced byte-identical HEVC files. On increased throughput by 33% and packet bytes by 45% versus Off in this sample. A single run per setting cannot establish a speed difference between Auto and On. This test excludes OBS delivery, startup and input generation. It did not measure visual quality, power draw or game performance. The [earlier probe](../research/device-binding.md) used different input and timing. Its AUTO passed UNKNOWN directly to VPL, while the plugin tries ON first.
