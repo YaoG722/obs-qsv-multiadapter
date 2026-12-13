@@ -44,7 +44,7 @@ chcp 65001
 python tools/package.py _sandbox/obs-clean/bin/64bit/obs.dll
 ```
 
-From Git the script exports the exact HEAD and pinned dependency files, generates obs.lib, builds Release, runs CTest and writes the Windows ZIP, companion source ZIP and SHA256SUMS under `_sandbox/packages/<commit-prefix>/`. It refuses to overwrite an existing folder. From the source ZIP the same command builds the DLL under `_sandbox/build-release/package/` using SOURCES.txt. Compare its SHA-256 with the extracted Windows DLL. Retain the build log locally.
+From Git the script exports the exact HEAD and pinned dependency files, generates obs.lib, builds Release, runs CTest and writes the Windows ZIP, companion source ZIP and SHA256SUMS under `_sandbox/packages/<commit-prefix>/`. It refuses to overwrite an existing folder. It stages the complete result in a temporary directory first, so a failed build does not leave a partial candidate at the final path. From the source ZIP the same command builds the DLL under `_sandbox/build-release/package/` using SOURCES.txt. Compare its SHA-256 with the extracted Windows DLL. Retain the build log locally.
 
 The package build uses MSVC 19.52, /experimental:deterministic, a source-root path mapping and /Brepro at link time to control compiler-generated names and PE timestamps. Use the same compiler, SDK and flags for byte comparisons. ZIP timestamps can vary. Run the hardware and Portable checks on the extracted Windows package before publication.
 
