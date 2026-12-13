@@ -9,7 +9,7 @@ Advanced standard recording stores encoder settings in the selected OBS profile�
 | OBS key and default | Request and interpretation |
 |---|---|
 | adapter_id, initially unset | Offer physical HEVC candidates. Materialize the capable render adapter when available. Otherwise select explicitly. Saved keys resolve by [hardware identity](../../openspec/specs/adapter-selection/spec.md), including a unique same-model rematch with warning. A missing model or ambiguous rematch fails. Codec enumeration alone cannot prove support for a particular configuration. |
-| profile, main | The OBS entry always supplies HEVC Main (1). The default key remains for existing profiles. Editing it does not enable Main10. The UI shows the fixed input format. Official QSV can force Main10 for P010. A future 10-bit change should pair input format, profile, surfaces and signal metadata before adding choices. |
+| profile, main | The OBS entry always supplies HEVC Main (1). The default key remains for existing profiles. Editing it does not enable Main10. The Profile list currently offers only Main. Official QSV can force Main10 for P010. A future 10-bit change should pair input format, profile, surfaces and signal metadata before adding choices. |
 | rate_control, CBR | CBR and VBR use bitrate (5000 kbps). VBR also uses max_bitrate (6000 kbps). Each active field accepts 50–200000 in the backend. The UI steps by 50. |
 | cqp, 23 | CQP alone sets QPI, QPP and QPB to the same 1–51 base value. Per-block decisions can differ. |
 | icq_quality, 23 | ICQ alone sets ICQQuality (1–51, lower favors quality). Compare the same frames across devices. [Quality and file size](rate-control.md) can differ greatly. |

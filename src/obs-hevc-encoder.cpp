@@ -173,7 +173,7 @@ const char *HevcGetName(void * /*type_data*/)
 	try {
 		return obs_module_text("Encoder.HEVC.Name");
 	} catch (...) {
-		return "QuickSync HEVC (Multi-Adapter)";
+		return "QuickSync HEVC (GPU Selection)";
 	}
 }
 
@@ -300,27 +300,6 @@ obs_properties_t *HevcGetProperties(void * /*data*/)
 		}
 		obs_property_set_modified_callback(adapterList, AdapterModified);
 
-		obs_property_t *tuList = obs_properties_add_list(
-			props, "target_usage", obs_module_text("Property.TargetUsage"),
-			OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-		obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU1"),
-					     "TU1");
-		obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU2"),
-					     "TU2");
-		obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU3"),
-					     "TU3");
-		obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU4"),
-					     "TU4");
-		obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU5"),
-					     "TU5");
-		obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU6"),
-					     "TU6");
-		obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU7"),
-					     "TU7");
-
-		obs_properties_add_text(props, "format_info", obs_module_text("Property.Format"),
-					OBS_TEXT_INFO);
-
 		obs_property_t *rcList = obs_properties_add_list(
 			props, "rate_control", obs_module_text("Property.RateControl"),
 			OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
@@ -343,6 +322,29 @@ obs_properties_t *HevcGetProperties(void * /*data*/)
 		obs_properties_add_int(props, "cqp", obs_module_text("Property.CQP"), 1, 51, 1);
 		obs_properties_add_int(props, "icq_quality",
 				       obs_module_text("Property.ICQQuality"), 1, 51, 1);
+
+		obs_property_t *tuList = obs_properties_add_list(
+			props, "target_usage", obs_module_text("Property.TargetUsage"),
+			OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+		obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU1"),
+					     "TU1");
+		obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU2"),
+					     "TU2");
+		obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU3"),
+					     "TU3");
+		obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU4"),
+					     "TU4");
+		obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU5"),
+					     "TU5");
+		obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU6"),
+					     "TU6");
+		obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU7"),
+					     "TU7");
+
+		obs_property_t *profile = obs_properties_add_list(
+			props, "profile", obs_module_text("Property.Profile"), OBS_COMBO_TYPE_LIST,
+			OBS_COMBO_FORMAT_STRING);
+		obs_property_list_add_string(profile, "Main", "main");
 
 		obs_property_t *pKeyint = obs_properties_add_int(
 			props, "keyint_sec", obs_module_text("Property.KeyintSec"), 0, 20, 1);
@@ -432,10 +434,9 @@ void *HevcCreate(obs_data_t *settings, obs_encoder_t *encoder)
 			const std::string savedKey = savedKeyRaw ? savedKeyRaw : "";
 			const auto resolved = ResolveAdapter(allAdapters, savedKey, CodecKind::HEVC);
 			if (!resolved.ok) {
-				const std::string uiErr = FormatLocalizedMessage(
-					"Error.AdapterResolveFailed", resolved.error);
+				const char *uiErr = obs_module_text("Error.AdapterResolveFailed");
 				blog(LOG_ERROR, "%s %s", kLogPrefix, resolved.error.c_str());
-				obs_encoder_set_last_error(encoder, uiErr.c_str());
+				obs_encoder_set_last_error(encoder, uiErr);
 				return nullptr;
 			}
 			if (!resolved.warning.empty()) {
