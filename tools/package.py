@@ -20,6 +20,21 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def source_manifest(revision):
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("Expected a full Git commit ID")
+    return (f"{NAME} {revision}\nlibvpl {VPL}\nobs-studio {OBS}\n"
+            f"obs.dll SHA-256 {OBS_DLL}\n")
+
+
+def read_revision(manifest):
+    text = manifest.read_text(encoding="ascii")
+    revision = text.partition("\n")[0].removeprefix(NAME + " ")
+    if text.splitlines() != source_manifest(revision).splitlines():
+        raise ValueError("SOURCES.txt does not match the project and dependencies")
+    return revision
+
+
 def build(root, obs, revision):
     if sha(obs) != OBS_DLL:
         raise ValueError("Expected obs.dll from OBS Studio 33.0.3 Windows x64 ZIP")
@@ -58,27 +73,38 @@ def export(repo, commit, target, *paths):
     target.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=target.parent) as tmp:
         archive = Path(tmp) / "tree.zip"
-        subprocess.run(["git", "-C", repo, "archive", "--format=zip", "-o", archive,
-                        commit, "--", *paths], check=True)
+        subprocess.run(["git", "-C", repo, "-c", "core.autocrlf=false", "-c", "core.eol=lf",
+                        "archive", "--format=zip", "-o", archive, commit, "--", *paths], check=True)
         with ZipFile(archive) as z:
             z.extractall(target)
 
 
 def package(obs):
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT):
+    manifest = source_manifest(revision)
+    if subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=normal"], cwd=ROOT):
         raise RuntimeError("Commit the intended changes first")
     out = ROOT / "_sandbox/packages" / revision[:12]
-    out.mkdir(parents=True)
-    src = out / "source"
+    if out.exists():
+        raise FileExistsError(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=out.parent) as tmp:
+        assets = Path(tmp) / "assets"
+        assets.mkdir()
+        make_assets(Path(tmp) / "source", assets, obs, revision, manifest)
+        # On Windows rename fails if another build has already claimed this path.
+        assets.rename(out)
+    print(out)
+
+
+def make_assets(src, out, obs, revision, manifest):
     export(ROOT, revision, src)
     export(ROOT / "_refs/libvpl", VPL, src / "_refs/libvpl", "LICENSE", "third-party-programs.txt",
            "version.txt", "CMakeLists.txt", "cmake", "api/CMakeLists.txt", "api/vpl", "env",
            "examples/CMakeLists.txt", "libvpl/CMakeLists.txt", "libvpl/src", "libvpl/cmake",
            "libvpl/pkgconfig")
     export(ROOT / "_refs/obs-studio", OBS, src / "_refs/obs-studio", "COPYING", "libobs")
-    (src / "SOURCES.txt").write_text(f"{NAME} {revision}\nlibvpl {VPL}\nobs-studio {OBS}\n"
-                                      f"obs.dll SHA-256 {OBS_DLL}\n", encoding="ascii")
+    (src / "SOURCES.txt").write_text(manifest, encoding="ascii")
     version = re.search(r"project\(obs-qsv-multiadapter VERSION (\d+\.\d+\.\d+) ",
                         (src / "CMakeLists.txt").read_text(encoding="utf-8"))[1]
     source = out / f"{NAME}-{version}-source.zip"
@@ -98,7 +124,6 @@ def package(obs):
         z.write(src / "_refs/libvpl/third-party-programs.txt", f"{NAME}/third-party-programs.txt")
     (out / "SHA256SUMS").write_text("".join(f"{sha(p)}  {p.name}\n" for p in (binary, source)),
                                     encoding="ascii")
-    print(out)
 
 
 if __name__ == "__main__":
@@ -106,8 +131,7 @@ if __name__ == "__main__":
         sys.exit("Usage: python tools/package.py PATH_TO_OBS_DLL")
     obs = Path(sys.argv[1]).resolve(strict=True)
     manifest = ROOT / "SOURCES.txt"
-    if manifest.exists():
-        rev = manifest.read_text(encoding="ascii").splitlines()[0].split()[1]
-        build(ROOT, obs, rev)
+    if manifest.exists() and not (ROOT / ".git").exists():
+        build(ROOT, obs, read_revision(manifest))
     else:
         package(obs)
