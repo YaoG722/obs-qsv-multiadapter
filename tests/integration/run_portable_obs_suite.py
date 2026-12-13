@@ -14,9 +14,9 @@ Isolation guarantees (enforced at runtime):
 
 Modes:
   --mode e2e            : Portable OBS 33.0.3 Hybrid MP4 Recording, 4-track Replay Buffer,
-                          shared-encoder concurrency, and 15s static-source 1440p60 smoke.
+                          shared-encoder concurrency, and 15s dynamic-source 60fps smoke.
   --mode b1-soak50      : Clean-room 50+ cycle comparison between pristine official OBS 33.0.3
-                          (_sandbox/obs-clean/, ZERO plugin) and obs_qsv_ma_hevc UHD 770
+                          (_sandbox/obs-clean/, ZERO plugin) and selected multi-adapter HEVC GPU
                           (_sandbox/obs-portable/), recording per-cycle CSV, per-object-type
                           handle diffs, and equal +5s/+15s idle reclamation snapshots.
   --mode qsv11-normal   : Pristine official OBS 33.0.3 + official obs_qsv11_hevc normal-interval
@@ -40,13 +40,14 @@ import socket
 import struct
 import subprocess
 import time
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 SANDBOX_ROOT = (ROOT / "_sandbox").resolve()
 DEFAULT_OBS_PORTABLE = SANDBOX_ROOT / "obs-portable"
 DEFAULT_OBS_CLEAN = SANDBOX_ROOT / "obs-clean"
-DEFAULT_HANDLE_TOOL = SANDBOX_ROOT / "build" / "qsv_ma_handle_diff.exe"
+DEFAULT_HANDLE_TOOL = SANDBOX_ROOT / "build-release" / "qsv_ma_handle_diff.exe"
 DEFAULT_FFMPEG = SANDBOX_ROOT / "tools" / "ffmpeg" / "ffmpeg.exe"
 DEFAULT_FFPROBE = SANDBOX_ROOT / "tools" / "ffmpeg" / "ffprobe.exe"
 DEFAULT_OUT = SANDBOX_ROOT / "test-out" / "integration"
@@ -134,6 +135,23 @@ def pick_free_localhost_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
+
+
+def loaded_plugin_identity(pid: int, *, expect_loaded: bool = True) -> dict | None:
+    result = subprocess.run([
+        "powershell", "-NoProfile", "-Command",
+        "$ErrorActionPreference='Stop'; "
+        f"$modules=(Get-Process -Id {int(pid)}).Modules; "
+        "if (-not $modules.Count) {throw 'Process module list unavailable'}; "
+        "$modules | Where-Object ModuleName -eq 'obs-qsv-multiadapter.dll' | Select-Object -ExpandProperty FileName",
+    ], check=True, capture_output=True, text=True)
+    paths = result.stdout.strip().splitlines()
+    if not expect_loaded:
+        require(not paths, f"Clean control loaded the plugin: {paths}")
+        return None
+    require(len(paths) == 1, f"Expected one loaded plugin, got {paths}")
+    path = assert_under_sandbox(Path(paths[0]), "loaded plugin")
+    return {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
 
 
 def sample_process_metrics(pid: int) -> dict:
@@ -456,7 +474,8 @@ def disable_ws_config(obs_root: Path):
 
 def prepare_portable_profile(obs_root: Path, out_dir: Path, encoder_id: str, enc_settings: dict,
                              ws_port: int, ws_password: str, profile_name: str = "P1Auto",
-                             dynamic_video: Path | None = None):
+                             dynamic_video: Path | None = None,
+                             output_size: tuple[int, int] = (2560, 1440)):
     obs_root = assert_portable_obs_root(obs_root)
     out_dir = prepare_safe_output_dir(out_dir)
     cfg = obs_root / "config" / "obs-studio"
@@ -476,8 +495,8 @@ Name={profile_name}
 [Video]
 BaseCX=2560
 BaseCY=1440
-OutputCX=2560
-OutputCY=1440
+OutputCX={output_size[0]}
+OutputCY={output_size[1]}
 FPSType=0
 FPSCommon=60
 ColorFormat=NV12
@@ -576,10 +595,18 @@ def wait_new_mp4(out_dir: Path, existing: set[Path], timeout_s: float = 20.0) ->
     raise TimeoutError("Timed out waiting for new .mp4 file")
 
 
+def sample_after_idle(pid: int, handle_tool: Path) -> tuple[dict, dict, dict]:
+    time.sleep(5.0)
+    after5 = sample_process_metrics(pid)
+    time.sleep(10.0)
+    return after5, sample_process_metrics(pid), sample_handle_types(handle_tool, pid)
+
+
 def run_soak_group(label: str, obs_root: Path, handle_tool: Path, out_dir: Path,
                    encoder_id: str, enc_settings: dict, cycles: int, warmup_c: int,
                    save_every: int, csv_path: Path, ffmpeg: Path, ffprobe: Path,
                    active_s: float = 0.3, rest_between_s: float = 0.15) -> dict:
+    require(0 < warmup_c < cycles, "Expected at least one measured cycle after warmup")
     obs_root = assert_portable_obs_root(obs_root)
     out_dir = assert_under_sandbox(out_dir, "out_dir")
     ws_port = pick_free_localhost_port()
@@ -596,49 +623,67 @@ def run_soak_group(label: str, obs_root: Path, handle_tool: Path, out_dir: Path,
     rows = []
     snap_warm = snap_end = snap_rest15 = None
     saved_files = []
+    obs_log = None
     try:
         ws.connect(proc, profile_name, 30.0)
+        logs = obs_root / "config/obs-studio/logs"
+        obs_log = max(logs.glob("*.txt"), key=lambda p: p.stat().st_mtime)
+        identity = loaded_plugin_identity(proc.pid, expect_loaded=encoder_id == "obs_qsv_ma_hevc_texture")
+        (out_dir / "loaded-plugin.json").write_text(json.dumps(identity, indent=2), encoding="utf-8")
+        trace = out_dir / "requests.jsonl"
+        retries = 0
+
+        def record(event, **details):
+            with trace.open("a", encoding="utf-8") as stream:
+                print(json.dumps(dict(time=datetime.now().isoformat(timespec="milliseconds"),
+                                      cycle=c, event=event, **details)), file=stream)
+
         for c in range(1, cycles + 1):
-            for _ in range(5):
+            for attempt in range(1, 6):
+                record("StartReplayBuffer", attempt=attempt)
                 try:
                     ws.call("StartReplayBuffer")
                     break
-                except RuntimeError:
+                except RuntimeError as exc:
+                    record("start_failed", attempt=attempt, error=str(exc))
+                    if attempt == 5:
+                        raise
+                    retries += 1
                     time.sleep(0.15)
             wait_rb_state(ws, True, 30.0)
+            record("active")
             if save_every > 0 and (c == 1 or c % save_every == 0 or c == cycles):
                 time.sleep(max(1.3, active_s))
                 bf = set(out_dir.glob("*.mp4"))
                 ws.call("SaveReplayBuffer")
                 sf = wait_new_mp4(out_dir, bf, 20.0)
                 saved_files.append((c, sf))
+                record("file_stable", name=sf.name)
             else:
                 time.sleep(active_s)
             ws.call("StopReplayBuffer")
             wait_rb_state(ws, False, 30.0)
+            record("inactive")
             time.sleep(rest_between_s)
             m = sample_process_metrics(proc.pid)
             rows.append({"cycle": c, "handles": m["handles"], "threads": m["threads"], "private_mb": m["private_mb"]})
             if c == warmup_c:
                 snap_warm = sample_handle_types(handle_tool, proc.pid)
+                warm5, warm15, snap_warm15 = sample_after_idle(proc.pid, handle_tool)
             if c == cycles:
                 snap_end = sample_handle_types(handle_tool, proc.pid)
-        time.sleep(5.0)
-        m5 = sample_process_metrics(proc.pid)
-        time.sleep(10.0)
-        m15 = sample_process_metrics(proc.pid)
-        snap_rest15 = sample_handle_types(handle_tool, proc.pid)
+        m5, m15, snap_rest15 = sample_after_idle(proc.pid, handle_tool)
         ws.close()
     finally:
         ws.close()
-        rc = close_obs_gracefully(proc)
-        disable_ws_config(obs_root)
+        try:
+            rc = close_obs_gracefully(proc)
+        finally:
+            disable_ws_config(obs_root)
+            if obs_log is not None:
+                shutil.copyfile(obs_log, out_dir / "obs.log")
 
     require(rc == 0, f"{label}: OBS exit code {rc} != 0")
-    for cyc, sf in saved_files:
-        verify_mp4(ffmpeg, ffprobe, sf, 4, f"{label}_c{cyc}",
-                   video_codec="h264" if encoder_id == "obs_x264" else "hevc")
-
     csv_path = assert_under_sandbox(csv_path, "csv_path")
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     with csv_path.open("w", newline="", encoding="utf-8") as f:
@@ -648,11 +693,12 @@ def run_soak_group(label: str, obs_root: Path, handle_tool: Path, out_dir: Path,
 
     span = cycles - warmup_c
     dh_end = snap_end["total"] - snap_warm["total"]
-    dh_rest15 = snap_rest15["total"] - snap_warm["total"]
+    dh_rest15 = snap_rest15["total"] - snap_warm15["total"]
     summary = {
         "label": label,
         "cycles": cycles,
         "warmup": warmup_c,
+        "start_retries": retries,
         "h_warm": snap_warm["total"],
         "h_end": snap_end["total"],
         "h_rest5": m5["handles"],
@@ -662,12 +708,18 @@ def run_soak_group(label: str, obs_root: Path, handle_tool: Path, out_dir: Path,
         "per_cyc_end": round(dh_end / span, 2),
         "per_cyc_rest15": round(dh_rest15 / span, 2),
         "type_diff_end": diff_types(snap_warm, snap_end),
-        "type_diff_rest15": diff_types(snap_warm, snap_rest15),
+        "type_diff_rest15": diff_types(snap_warm15, snap_rest15),
+        "warm_idle_5s": warm5, "warm_idle_15s": warm15,
+        "end_idle_5s": m5, "end_idle_15s": m15,
         "threads_warm_to_end": f"{rows[warmup_c - 1]['threads']}->{rows[-1]['threads']}->rest15:{m15['threads']}",
         "mem_warm_to_end_mb": f"{rows[warmup_c - 1]['private_mb']}->{rows[-1]['private_mb']}->rest15:{m15['private_mb']}",
         "exit_code": rc,
     }
+    (out_dir / "resources.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(f"[SOAK SUMMARY] {json.dumps(summary, ensure_ascii=False)}")
+    for cyc, sf in saved_files:
+        verify_mp4(ffmpeg, ffprobe, sf, 4, f"{label}_c{cyc}",
+                   video_codec="h264" if encoder_id == "obs_x264" else "hevc")
     return summary
 
 
@@ -787,9 +839,13 @@ def main():
     ap.add_argument("--ffmpeg", type=Path, default=DEFAULT_FFMPEG)
     ap.add_argument("--ffprobe", type=Path, default=DEFAULT_FFPROBE)
     ap.add_argument("--out-dir", type=Path, default=DEFAULT_OUT)
-    ap.add_argument("--encoder-id", choices=["obs_qsv_ma_hevc", "obs_qsv_ma_hevc_texture"],
-                    default="obs_qsv_ma_hevc")
+    ap.add_argument("--encoder-id", choices=["obs_qsv_ma_hevc_texture"],
+                    default="obs_qsv_ma_hevc_texture")
+    ap.add_argument("--adapter-key", help="Explicit persistent GPU key. Omit to use the OBS render GPU.")
+    ap.add_argument("--output-width", type=int, default=2560)
+    ap.add_argument("--output-height", type=int, default=1440)
     args = ap.parse_args()
+    require(args.output_width >= 16 and args.output_height >= 16, "Output size must be at least 16")
 
     args.obs_portable = assert_portable_obs_root(args.obs_portable)
     args.obs_clean = assert_portable_obs_root(args.obs_clean)
@@ -823,33 +879,31 @@ def main():
             args.cycles, 5, 10, args.out_dir / "clean_52.csv", args.ffmpeg, args.ffprobe
         )
         s_plugin = run_soak_group(
-            "OurPlugin_UHD770_52cyc", args.obs_portable, args.handle_tool,
-            args.out_dir / "plugin_52", "obs_qsv_ma_hevc",
-            {"rate_control": "ICQ", "icq_quality": 28, "keyint_sec": 2, "bframes": 2, "low_power": "auto"},
+            "OurPlugin_Texture_52cyc", args.obs_portable, args.handle_tool,
+            args.out_dir / "plugin_52", args.encoder_id,
+            {"rate_control": "ICQ", "icq_quality": 28, "keyint_sec": 2, "bframes": 2, "low_power": "auto", **({"adapter_id": args.adapter_key} if args.adapter_key else {})},
             args.cycles, 5, 10, args.out_dir / "plugin_52.csv", args.ffmpeg, args.ffprobe
         )
         inc_rest15 = round(s_plugin["per_cyc_rest15"] - s_clean["per_cyc_rest15"], 2)
         print(f"\n[B1 COMPARISON (+15s equal rest)] Clean official OBS: {s_clean['per_cyc_rest15']:+.2f}/cyc | "
-              f"Our plugin UHD770: {s_plugin['per_cyc_rest15']:+.2f}/cyc | "
+              f"Our selected plugin GPU: {s_plugin['per_cyc_rest15']:+.2f}/cyc | "
               f"Plugin incremental delta: {inc_rest15:+.2f}/cyc")
         require(inc_rest15 <= 0.10, f"Plugin added unexpected handles after +15s rest: {inc_rest15:+.2f}/cyc")
         print("[PASS] Clean-room 52-cycle handle attribution PASSED!")
         return
 
-    # Mode e2e: Recording, Replay Buffer, Shared-Encoder, 15s static-source 1440p60 smoke
-    e2e_name = "e2e_texture" if args.encoder_id == "obs_qsv_ma_hevc_texture" else "e2e"
-    out = args.out_dir / e2e_name
-    dynamic_video = None
-    if args.encoder_id == "obs_qsv_ma_hevc_texture":
-        dynamic_video = args.out_dir / "texture-input" / "testsrc2-1440p60.mp4"
-        create_texture_test_video(args.ffmpeg, dynamic_video)
+    # Mode e2e: Recording, Replay Buffer, Shared-Encoder, 15s dynamic-source 60fps smoke
+    out = args.out_dir / "e2e_texture"
+    dynamic_video = args.out_dir / "texture-input" / "testsrc2-1440p60.mp4"
+    create_texture_test_video(args.ffmpeg, dynamic_video)
     ws_port = pick_free_localhost_port()
     ws_password = secrets.token_urlsafe(18)
     profile_name = "P1Auto"
     prepare_portable_profile(
         args.obs_portable, out, args.encoder_id,
-        {"rate_control": "ICQ", "icq_quality": 28, "keyint_sec": 2, "bframes": 2, "low_power": "auto"},
-        ws_port, ws_password, profile_name, dynamic_video
+        {"rate_control": "ICQ", "icq_quality": 28, "keyint_sec": 2, "bframes": 2, "low_power": "auto", **({"adapter_id": args.adapter_key} if args.adapter_key else {})},
+        ws_port, ws_password, profile_name, dynamic_video,
+        (args.output_width, args.output_height)
     )
     obs_exe = args.obs_portable / "bin" / "64bit" / "obs64.exe"
     proc = subprocess.Popen(
@@ -858,17 +912,27 @@ def main():
         cwd=str(obs_exe.parent)
     )
     ws = ObsWsClient("127.0.0.1", ws_port, ws_password)
+    obs_log = None
+    requests = []
+
+    def start_new_encoder(request):
+        requests.append({"request": request, "local_time": datetime.now().isoformat(timespec="milliseconds")})
+        ws.call(request)
+
     try:
         ws.connect(proc, profile_name, 30.0)
+        identity = loaded_plugin_identity(proc.pid)
+        (args.out_dir / "loaded-plugin.json").write_text(json.dumps(identity, indent=2), encoding="utf-8")
+        obs_log = max((args.obs_portable / "config/obs-studio/logs").glob("*.txt"), key=lambda p: p.stat().st_mtime)
         bf = set(out.glob("*.mp4"))
-        ws.call("StartRecord")
+        start_new_encoder("StartRecord")
         time.sleep(4.5)
         r = ws.call("StopRecord")
         rec_p = Path(r.get("outputPath") or wait_new_mp4(out, bf, 20.0))
         time.sleep(0.5)
 
         bf = set(out.glob("*.mp4"))
-        ws.call("StartReplayBuffer")
+        start_new_encoder("StartReplayBuffer")
         wait_rb_state(ws, True, 30.0)
         time.sleep(4.0)
         ws.call("SaveReplayBuffer")
@@ -889,7 +953,7 @@ def main():
 
         st0 = ws.call("GetStats")
         bf = set(out.glob("*.mp4"))
-        ws.call("StartRecord")
+        start_new_encoder("StartRecord")
         time.sleep(15.0)
         r3 = ws.call("StopRecord")
         time.sleep(0.5)
@@ -906,17 +970,23 @@ def main():
         ws.close()
     finally:
         ws.close()
-        rc = close_obs_gracefully(proc)
-        disable_ws_config(args.obs_portable)
+        try:
+            rc = close_obs_gracefully(proc)
+        finally:
+            disable_ws_config(args.obs_portable)
+            (args.out_dir / "start-requests.json").write_text(json.dumps(requests, indent=2), encoding="utf-8")
+            if obs_log is not None:
+                shutil.copyfile(obs_log, args.out_dir / "obs.log")
     require(rc == 0, f"OBS exit code {rc} != 0")
     # Decode saved media after OBS exits to keep FFmpeg out of the measured workload.
     media = [(rec_p, "E2E_HybridMP4_Recording"),
              (rb1, "E2E_ReplayBuffer_Standalone"),
              (rec2, "E2E_Shared_Recording"),
              (rb2, "E2E_Shared_ReplayAfterRecStop"),
-             (rec3, "E2E_Sustained15s_1440p60")]
+             (rec3, "E2E_Sustained15s_60fps")]
     for path, label in media:
-        verify_mp4(args.ffmpeg, args.ffprobe, path, 4, label)
+        verify_mp4(args.ffmpeg, args.ffprobe, path, 4, label,
+                   expected_size=(args.output_width & ~3, args.output_height & ~1))
         if dynamic_video:
             verify_texture_video_changes(args.ffmpeg, path, label)
     print("[PASS] Portable OBS 33.0.3 E2E PASSED!")

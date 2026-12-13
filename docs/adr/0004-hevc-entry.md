@@ -1,6 +1,6 @@
 # ADR 0004 · 首个跨卡版本的 OBS HEVC 入口
 
-**状态：提议，待维护者确认。** main 的两个 ID 继续描述现行行为。建议随跨卡版本保留 `obs_qsv_ma_hevc_texture` 作为插件唯一的 HEVC encoder ID，停止注册 `obs_qsv_ma_hevc`，让用户在一个入口选择 GPU。生产实施和迁移验收随 [PR #6](https://github.com/YaoG722/obs-qsv-multiadapter/pull/6) 审查。
+维护者于 2026-12-12 确认采用。首个跨卡版本仅注册 `obs_qsv_ma_hevc_texture`，用户在同一入口选择 GPU。生产实施与验证记录见 [PR #6](https://github.com/YaoG722/obs-qsv-multiadapter/pull/6)。本文修订了初稿中将历史测试配置迁移列为专门验收的建议。
 
 ## Raw 解决过什么问题
 
@@ -10,18 +10,17 @@ OBS 33.0.3 的普通帧接口能把受支持的 SDR 输出（例如 BGRA）转�
 
 ## 产品取舍
 
-| 选项 | 能保住什么 | 长期成本或迁移代价 |
+| 选项 | 能保住什么 | 长期成本与配置影响 |
 |---|---|---|
 | 继续显示两个 ID | 普通帧配置可直接使用；现有宿主测试可原样运行 | 用户要理解两种输入。同一张 GPU 可以从两个入口进入，默认选卡和缩放行为不同，还需分别维护错误、选择和回放覆盖。 |
 | 将 Raw 标记 deprecated，或在纹理入口内部 reroute | 已存 Raw ID 可阶段性沿用，或在丢失 NV12 纹理时继续编码 | 前者仍要维护真实 Raw 行为；后者让一次看似正常的录制重新启用高负载敏感路径。适用于能列出具体依赖用户的过渡期。 |
-| 保留已验收的 Texture ID，停止注册 Raw（建议） | 当前 Texture 配置保留 ID 和显式设备键。同一入口按 LUID 决定交付；无需维持兼容实例或在后台改配置 | 使用 Raw ID 的 profile 需手动重选。无 NV12 GPU mix 或仅 CPU 缩放时，用户需调整输出设置或自行选择其他编码器。 |
+| 保留已验收的 Texture ID，停止注册 Raw（采用） | 当前 Texture 配置保留 ID 和显式设备键。同一入口按 LUID 决定交付；无需维持兼容实例或在后台改配置 | 有复用价值的隔离 profile 和工具直接更新。无 NV12 GPU mix 或仅 CPU 缩放时，用户需调整输出设置或自行选择其他编码器。 |
 
-复用 Raw ID 作为新纹理入口会改变已存 Raw 配置的输入、默认 GPU 和失败语义，同时使现有 Texture 配置也面临迁移；再造第三个 ID 会让两组都迁移。当前没有正式 GitHub Release，已知依赖来自隔离 profile 和工具；没有调查用户日常配置或外部私有部署。如有依赖普通帧的实际工作流，或隔离迁移发现无法合理恢复的配置，应在撤销注册前重新衡量 deprecated 过渡的价值。
-
+复用 Raw ID 作为新纹理入口会改变其输入、默认 GPU 和失败语义，并同时影响已验收 Texture 配置；第三个 ID 会增加入口。本项目尚未正式发布，已知旧配置主要来自隔离实验。维护者确认直接更新有用测试配置，清理废弃项。正常使用时选择 GPU 和编码参数即可。后续若出现确有价值且 GPU 纹理无法覆盖的实际工作流，再依据证据复议普通帧支持。
 ## 配置和验证的影响
 
-在 Portable 副本中，`P1Test`、`B1Clean` 仍保存 Raw 录制 ID；其中 `B1Clean` 同时保存 UHD 的 `adapter_id` 和 ICQ 28。OBS 高级输出分别用 `AdvOut/Encoder`、`AdvOut/RecEncoder` 选择编码器，`RecEncoder=none` 表示复用流编码器；属性分别来自 `streamEncoder.json` 和 `recordEncoder.json`。未知 ID 在 libobs 中仍可能创建占位对象，但没有 create 回调，无法完成初始化。前端能报告缺失 ID；插件的 create 此时没有机会设置 last error。[高级输出创建](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/frontend/utility/AdvancedOutput.cpp#L63-L132) · [缺失检查](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/frontend/widgets/OBSBasic_Profiles.cpp#L1063-L1132) · [libobs 创建及初始化](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/libobs/obs-encoder.c#L673-L702)
+决策前的 Portable 配置调查发现，`P1Test`、`B1Clean` 保存过 Raw 录制 ID；其中 `B1Clean` 同时保存 UHD 的 `adapter_id` 和 ICQ 28。OBS 高级输出分别用 `AdvOut/Encoder`、`AdvOut/RecEncoder` 选择编码器，`RecEncoder=none` 表示复用流编码器；属性分别来自 `streamEncoder.json` 和 `recordEncoder.json`。未知 ID 在 libobs 中仍可能创建占位对象，但没有 create 回调，无法完成初始化。前端能报告缺失 ID；插件的 create 此时没有机会设置 last error。[高级输出创建](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/frontend/utility/AdvancedOutput.cpp#L63-L132) · [缺失检查](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/frontend/widgets/OBSBasic_Profiles.cpp#L1063-L1132) · [libobs 创建及初始化](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/libobs/obs-encoder.c#L673-L702)
 
-建议在隔离配置副本记录原 GPU、码控、质量和 GOP；在高级输出中重选相应录制或流编码器，显式重选原 GPU 和参数，保存重开并核对实际绑定，再保存一份回放。前端换 ID 时，仅在所选 ID 等于原选择时才以原 JSON 构造属性页。即使两个 ID 使用相同键名，也不能承诺设置自动保留。若需要原 Raw，只在独立 Portable 副本用对应历史 DLL 与原 profile 复现。[设置页切换行为](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/frontend/settings/OBSBasicSettings.cpp#L4040-L4095)
+上述前端行为用于解释旧实验配置失效的原因。此次决策不建立自动迁移、兼容入口、额外备份或手动迁移验收。Agent 直接更新仍有价值的测试配置及工具，清理重复副本和废弃产物。研究原件、可复现的冻结 DLL 和历史结论保留在其证据目录；历史源码由 Git 定位。[设置页切换行为](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/frontend/settings/OBSBasicSettings.cpp#L4040-L4095)
 
-保留后端 `RawNv12Frame`、独立 Y/UV stride、Map WRITE 和边缘填充，以及使用它们的硬件矩阵、同源 ICQ 和 padding 测试。它们允许对齐布局不符时研究目标逐平面填充。宿主和 Portable 验证需把官方并发、共享输出、分频时间戳、属性与重启断言迁到实际 Texture 入口；旧 BGRA 正例保留为历史证据，新入口验证无活动纹理时清晰失败。历史 52 轮脚本专用分支硬编码 Raw，不能通过更换默认参数就变成新路径的验证。[宿主测试](../../tests/integration/obs_host_test.cpp) · [Portable 工具](../../tests/integration/run_portable_obs_suite.py) · [独立硬件测试](../../tests/hw_matrix_tests.cpp) · [同源探针](../../experiments/cross-adapter/icq-compare.cpp)
+保留后端 `RawNv12Frame`、独立 Y/UV stride、Map WRITE 和边缘填充，以及使用它们的硬件矩阵、同源 ICQ 和 padding 测试。当前候选用它们处理跨卡目标对齐填充，并以三种尺寸的 Raw/Staging 同目标解码对照验证。宿主和 Portable 工具已将官方并发、共享输出、分频时间戳、属性与重启断言转到唯一入口，保留旧 ID 不再注册的负断言。旧 BGRA 正例保存在历史研究，新入口验证无活动 NV12 纹理时清晰失败。52 轮工具的插件组也已更新为 Texture 和显式设备参数；历史 Raw 52 轮结果仍只证明当时版本，生产基线 `34ed8af` 已完成两轮各 52 次跨卡启停及空纹理对照，维护者于 2026-12-13 接受资源与日常使用结果。[候选验证](../research/cross-adapter/production-candidate.md) · [宿主测试](../../tests/integration/obs_host_test.cpp) · [Portable 工具](../../tests/integration/run_portable_obs_suite.py) · [独立硬件测试](../../tests/hw_matrix_tests.cpp) · [同源探针](../../experiments/cross-adapter/icq-compare.cpp)

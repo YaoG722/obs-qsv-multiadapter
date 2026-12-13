@@ -49,20 +49,25 @@ struct DxgiEntry {
 	uint64_t dedicatedVideoMemory = 0;
 };
 
-std::unordered_map<uint64_t, DxgiEntry> EnumerateDxgiHardwareAdapters()
+std::unordered_map<uint64_t, DxgiEntry> EnumerateDxgiHardwareAdapters(std::string &error)
 {
 	std::unordered_map<uint64_t, DxgiEntry> map;
 	ComPtr<IDXGIFactory1> factory;
-	if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || !factory)
-		return map;
+	const HRESULT created = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
+	if (FAILED(created) || !factory) {
+		error = "CreateDXGIFactory1 failed (HRESULT=" + std::to_string(static_cast<uint32_t>(created)) + ")";
+		return {};
+	}
 
 	for (UINT i = 0;; ++i) {
 		ComPtr<IDXGIAdapter1> adapter;
 		HRESULT hr = factory->EnumAdapters1(i, &adapter);
 		if (hr == DXGI_ERROR_NOT_FOUND)
 			break;
-		if (FAILED(hr) || !adapter)
-			continue;
+		if (FAILED(hr) || !adapter) {
+			error = "EnumAdapters1 failed (HRESULT=" + std::to_string(static_cast<uint32_t>(hr)) + ")";
+			return {};
+		}
 
 		DXGI_ADAPTER_DESC1 desc{};
 		if (FAILED(adapter->GetDesc1(&desc)))
@@ -347,62 +352,18 @@ std::optional<AdapterInfo> SelectInitialDefaultAdapter(
 	const std::vector<AdapterInfo> &physicalAdapters, CodecKind codec,
 	std::optional<uint64_t> obsRenderLuid, std::string *reasonOut)
 {
-	std::vector<AdapterInfo> capable;
-	for (const auto &a : physicalAdapters) {
-		if (a.SupportsCodec(codec))
-			capable.push_back(a);
-	}
-	if (capable.empty()) {
-		if (reasonOut)
-			*reasonOut = "No Intel GPU supports " + std::string(CodecKindName(codec));
-		return std::nullopt;
-	}
-
-	if (obsRenderLuid.has_value() && *obsRenderLuid != 0) {
-		// Prefer a non-render iGPU first, then any non-render Intel GPU.
-		for (const auto &a : capable) {
-			if (a.luid != *obsRenderLuid && !a.isDiscrete) {
-				if (reasonOut) {
-					*reasonOut = "Preselected non-OBS-render integrated Intel GPU '" +
-						     a.displayLabel + "'";
-				}
-				return a;
+	if (obsRenderLuid && *obsRenderLuid != 0) {
+		for (const auto &adapter : physicalAdapters) {
+			if (adapter.luid == *obsRenderLuid && adapter.SupportsCodec(codec)) {
+				if (reasonOut)
+					*reasonOut = "Preselected OBS render GPU '" + adapter.displayLabel + "'";
+				return adapter;
 			}
 		}
-		for (const auto &a : capable) {
-			if (a.luid != *obsRenderLuid) {
-				if (reasonOut) {
-					*reasonOut = "Preselected non-OBS-render Intel GPU '" +
-						     a.displayLabel + "'";
-				}
-				return a;
-			}
-		}
-		if (reasonOut) {
-			*reasonOut = "Only the OBS render Intel GPU supports " +
-				     std::string(CodecKindName(codec)) + "; preselected '" +
-				     capable[0].displayLabel + "'";
-		}
-		return capable[0];
 	}
-
-	// Deterministic fallback when OBS video is uninitialized or render LUID lookup fails.
-	for (const auto &a : capable) {
-		if (!a.isDiscrete) {
-			if (reasonOut) {
-				*reasonOut = "OBS render GPU LUID unavailable; deterministically "
-					     "preselected integrated Intel GPU '" +
-					     a.displayLabel + "'";
-			}
-			return a;
-		}
-	}
-	if (reasonOut) {
-		*reasonOut = "OBS render GPU LUID unavailable; deterministically preselected first "
-			     "capable Intel GPU '" +
-			     capable[0].displayLabel + "'";
-	}
-	return capable[0];
+	if (reasonOut)
+		*reasonOut = "Select an encoding GPU explicitly because the OBS render GPU is unavailable or unsupported";
+	return std::nullopt;
 }
 
 bool FindDxgiAdapterByLuid(uint64_t luid, ComPtr<IDXGIAdapter1> &outAdapter, std::string *errOut)
@@ -427,8 +388,12 @@ bool FindDxgiAdapterByLuid(uint64_t luid, ComPtr<IDXGIAdapter1> &outAdapter, std
 		hr = factory->EnumAdapters1(i, &adapter);
 		if (hr == DXGI_ERROR_NOT_FOUND)
 			break;
-		if (FAILED(hr) || !adapter)
-			continue;
+		if (FAILED(hr) || !adapter) {
+			if (errOut)
+				*errOut = "EnumAdapters1 failed (HRESULT=" +
+					std::to_string(static_cast<uint32_t>(hr)) + ")";
+			return false;
+		}
 
 		DXGI_ADAPTER_DESC1 desc{};
 		if (FAILED(adapter->GetDesc1(&desc)))
@@ -466,9 +431,9 @@ bool VplRuntime::EnsureInitializedLocked(std::string *errOut)
 		return false;
 	}
 	if (m_initialized) {
-		if (!m_loader && errOut)
+		if (errOut)
 			*errOut = m_initError;
-		return m_loader != nullptr;
+		return m_loader && m_initError.empty();
 	}
 
 	m_initialized = true;
@@ -502,8 +467,11 @@ bool VplRuntime::EnsureInitializedLocked(std::string *errOut)
 		return false;
 	}
 
+	m_initError.clear();
 	EnumerateLocked();
-	return true;
+	if (errOut)
+		*errOut = m_initError;
+	return m_initError.empty();
 }
 
 void VplRuntime::EnumerateLocked()
@@ -512,7 +480,9 @@ void VplRuntime::EnumerateLocked()
 	if (!m_loader)
 		return;
 
-	const auto dxgiMap = EnumerateDxgiHardwareAdapters();
+	const auto dxgiMap = EnumerateDxgiHardwareAdapters(m_initError);
+	if (!m_initError.empty())
+		return;
 
 	for (mfxU32 idx = 0;; ++idx) {
 		mfxImplDescription *desc = nullptr;
@@ -521,8 +491,14 @@ void VplRuntime::EnumerateLocked()
 						      reinterpret_cast<mfxHDL *>(&desc));
 		if (st == MFX_ERR_NOT_FOUND)
 			break;
-		if (st != MFX_ERR_NONE || !desc)
+		if (st == MFX_ERR_UNSUPPORTED)
 			continue;
+		if (st != MFX_ERR_NONE || !desc) {
+			m_adapters.clear();
+			m_initError = "MFXEnumImplementations failed at index " + std::to_string(idx) +
+				" (status=" + std::to_string(static_cast<int>(st)) + ")";
+			return;
+		}
 		ScopedImplDescRelease descGuard{m_loader, desc};
 
 		mfxExtendedDeviceId *extDevId = nullptr;
@@ -697,27 +673,5 @@ void VplRuntime::UnloadLocked()
 	}
 	m_initialized = false;
 }
-
-// Returns true if candidate `a` should replace `current` for the same physical LUID
-// without fabricating/OR-merging codec capabilities across distinct implementation indices.
-bool IsBetterImplementationForLuid(const AdapterInfo &candidate,
-				   const AdapterInfo &current) noexcept
-{
-	if (candidate.supportsHevc != current.supportsHevc)
-		return candidate.supportsHevc;
-	if (candidate.apiMajor != current.apiMajor)
-		return candidate.apiMajor > current.apiMajor;
-	return candidate.apiMinor > current.apiMinor;
-}
-
-struct ScopedImplDescRelease {
-	mfxLoader loader = nullptr;
-	void *ptr = nullptr;
-	~ScopedImplDescRelease() noexcept
-	{
-		if (loader && ptr)
-			MFXDispReleaseImplDescription(loader, ptr);
-	}
-};
 
 } // namespace qsv_ma

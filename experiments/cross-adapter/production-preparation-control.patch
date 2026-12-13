@@ -1,0 +1,24 @@
+--- a/src/obs-hevc-encoder.cpp
++++ b/src/obs-hevc-encoder.cpp
+@@ -9,6 +9,7 @@
+ #include "staging-reader.hpp"
+ #include "vpl-runtime.hpp"
+ 
++#include <cstdlib>
+ #include <cstring>
+ #include <exception>
+ #include <memory>
+@@ -564,7 +565,12 @@
+ 
+ 		if (selectedAdapter.luid != *renderLuid) {
+ 			ctx->staging = std::make_unique<StagingReader>(*renderLuid, cfg.width, cfg.height, logger);
+-			if (!ctx->backend->PrepareStagedUpload(&initErr)) {
++			static size_t instance = 0;
++            const char *order = std::getenv("STAGE_ORDER");
++            const bool prepare = !order || instance >= std::strlen(order) || order[instance] == '1';
++            ++instance;
++            blog(LOG_INFO, "%s Preparation control enabled=%s", kLogPrefix, prepare ? "true" : "false");
++            if (prepare && !ctx->backend->PrepareStagedUpload(&initErr)) {
+ 				obs_encoder_set_last_error(encoder, initErr.c_str());
+ 				return nullptr;
+ 			}

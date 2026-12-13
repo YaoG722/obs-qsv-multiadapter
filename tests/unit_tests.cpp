@@ -60,6 +60,10 @@ struct FakeSurfacePool {
 	int mapCount = 0;
 	int unmapCount = 0;
 	int releaseCount = 0;
+	mfxStatus mapStatus = MFX_ERR_NONE;
+	mfxStatus unmapStatus = MFX_ERR_NONE;
+	bool invalidPitch = false;
+	bool missingUv = false;
 
 	explicit FakeSurfacePool(uint32_t w, uint32_t h)
 		: yBuf(static_cast<size_t>(w) * h, 0), uvBuf(static_cast<size_t>(w) * (h / 2), 0)
@@ -68,21 +72,24 @@ struct FakeSurfacePool {
 		iface.Map = [](mfxFrameSurface1 *s, mfxU32) -> mfxStatus {
 			auto *self = static_cast<FakeSurfacePool *>(s->FrameInterface->Context);
 			++self->mapCount;
+			if (self->mapStatus != MFX_ERR_NONE)
+				return self->mapStatus;
 			s->Data.Y = self->yBuf.data();
-			s->Data.UV = self->uvBuf.data();
-			s->Data.Pitch = static_cast<mfxU16>(s->Info.Width);
+			s->Data.UV = self->missingUv ? nullptr : self->uvBuf.data();
+			s->Data.Pitch = self->invalidPitch ? 1 : static_cast<mfxU16>(s->Info.Width);
 			return MFX_ERR_NONE;
 		};
 		iface.Unmap = [](mfxFrameSurface1 *s) -> mfxStatus {
 			auto *self = static_cast<FakeSurfacePool *>(s->FrameInterface->Context);
 			++self->unmapCount;
-			return MFX_ERR_NONE;
+			return self->unmapStatus;
 		};
 		iface.Release = [](mfxFrameSurface1 *s) -> mfxStatus {
 			auto *self = static_cast<FakeSurfacePool *>(s->FrameInterface->Context);
 			++self->releaseCount;
 			return MFX_ERR_NONE;
 		};
+		surf.Info.FourCC = MFX_FOURCC_NV12;
 		surf.Info.Width = static_cast<mfxU16>(w);
 		surf.Info.Height = static_cast<mfxU16>(h);
 		surf.FrameInterface = &iface;
@@ -200,20 +207,20 @@ void TestInitialDefaultPreselection()
 	{
 		std::string reason;
 		auto sel = SelectInitialDefaultAdapter(dual, CodecKind::HEVC, b580.luid, &reason);
-		CHECK(sel.has_value() && sel->luid == uhd.luid,
-		      "Should preselect UHD 770 when OBS renders on B580");
+		CHECK(sel.has_value() && sel->luid == b580.luid,
+		      "Should preselect the supported B580 render GPU");
 	}
 	{
 		std::string reason;
 		auto sel = SelectInitialDefaultAdapter(dual, CodecKind::HEVC, uhd.luid, &reason);
-		CHECK(sel.has_value() && sel->luid == b580.luid,
-		      "Should preselect B580 when OBS renders on UHD 770");
+		CHECK(sel.has_value() && sel->luid == uhd.luid,
+		      "Should preselect the supported UHD render GPU");
 	}
 	{
 		std::string reason;
 		auto sel = SelectInitialDefaultAdapter(dual, CodecKind::HEVC, std::nullopt, &reason);
-		CHECK(sel.has_value() && sel->luid == uhd.luid && !reason.empty(),
-		      "Video-uninitialized fallback should deterministically pick iGPU");
+		CHECK(!sel.has_value() && !reason.empty(),
+		      "Video-uninitialized selection must remain unset");
 	}
 }
 
@@ -518,6 +525,7 @@ void TestAsyncErrorRejectionsAndUnknownBusyTimeout()
 		bool got = false;
 		CHECK(!enc.EncodeFrame(f, &pkt, &got, &err),
 		      "MFX_ERR_NONE with null syncp must fail explicitly");
+		CHECK(enc.AcceptedFrameCount() == 0, "Invalid submit result must not count as accepted");
 		CHECK(enc.HasFatalError(), "Must mark fatal state");
 		enc.Close();
 		CHECK(!enc.LastCloseDiagnostics().normalFlushAttempted,
@@ -649,6 +657,51 @@ void TestNv12AlignedEdgePadding()
 	}
 }
 
+void TestSurfaceFillFailureCleanup()
+{
+	EncoderConfig config{};
+	config.width = 64;
+	config.height = 16;
+	for (int failure = 0; failure < 6; ++failure) {
+		FakeSurfacePool surface(config.width, config.height);
+		switch (failure) {
+		case 0: surface.surf.Data.Locked = 1; break;
+		case 1: surface.surf.Info.CropX = 2; break;
+		case 2: surface.mapStatus = MFX_ERR_DEVICE_FAILED; break;
+		case 3: surface.invalidPitch = true; break;
+		case 4: surface.missingUv = true; break;
+		case 5: surface.unmapStatus = MFX_ERR_DEVICE_FAILED; break;
+		}
+		int submissions = 0;
+		VplOps ops{};
+		ops.getSurface = [&](mfxSession, mfxFrameSurface1 **out) {
+			*out = &surface.surf;
+			return MFX_ERR_NONE;
+		};
+		ops.encodeAsync = [&](mfxSession, mfxEncodeCtrl *, mfxFrameSurface1 *, mfxBitstream *, mfxSyncPoint *) {
+			++submissions;
+			return MFX_ERR_MORE_DATA;
+		};
+		ops.encodeClose = [](mfxSession) { return MFX_ERR_NONE; };
+		ops.sessionClose = [](mfxSession) { return MFX_ERR_NONE; };
+		VplEncoder encoder;
+		std::string error;
+		CHECK(encoder.InitForUnitTest(config, 4, 1024, ops, &error), "Fake encoder initialization");
+		const RawNv12Frame input{surface.yBuf.data(), config.width,
+			surface.uvBuf.data(), config.width, 0};
+		EncodedPacket *packet = nullptr;
+		bool received = true;
+		CHECK(!encoder.EncodeFrame(input, &packet, &received, &error), "Invalid fill must fail");
+		CHECK(!received && !packet && !error.empty() && encoder.HasFatalError(), "Fill failure output state");
+		CHECK(submissions == 0 && encoder.AcceptedFrameCount() == 0, "Failed fill must not submit");
+		CHECK(surface.mapCount == (failure < 2 ? 0 : 1), "Only valid surface state permits Map");
+		CHECK(surface.unmapCount == (failure < 3 ? 0 : 1), "Each successful Map has one Unmap");
+		CHECK(surface.releaseCount == 1, "Failed fill releases acquired surface once");
+		encoder.Close();
+		CHECK(submissions == 0 && surface.releaseCount == 1, "Fatal close skips flush and double release");
+	}
+}
+
 void TestCloseAbortsImmediatelyOnSyncFatalAndCallbackFatal()
 {
 	EncoderConfig cfg{};
@@ -776,6 +829,7 @@ int main()
 	TestNoProgressBudget();
 	TestAsyncBusyKnownAndUnknownSyncPointsAndInExecution();
 	TestAsyncErrorRejectionsAndUnknownBusyTimeout();
+	TestSurfaceFillFailureCleanup();
 	TestCloseAbortsImmediatelyOnSyncFatalAndCallbackFatal();
 
 	if (g_failures == 0) {

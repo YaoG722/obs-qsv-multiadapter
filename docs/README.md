@@ -1,15 +1,16 @@
 # 项目文档
 
-从正在解决的问题进入。顶层 README 标明 main 可用的功能和研究构建的范围。
+从正在解决的问题进入。顶层 README 标明 main、研究构建和已验收生产基线的范围。正式规格已包含统一入口和跨卡交付，见 [PR #6 归档](../openspec\changes\archive\2026-12-13-integrate-cross-adapter-staging/tasks.md)。
 
 | 我想了解 | 从这里开始 |
 |---|---|
 | 选一张 Intel GPU 后，谁交付像素、谁持有 surface、谁交付包？ | [当前编码架构](architecture.md)，再查 [adapter-selection](../openspec/specs/adapter-selection/spec.md)、[OBS 集成](../openspec/specs/obs-plugin-integration/spec.md) 和 [VPL HEVC 契约](../openspec/specs/vpl-hevc-encoding/spec.md)。 |
 | 如何构建、配置 Portable、确认实际加载的路径？ | [构建与隔离验证](guides/build-and-test.md) 和[集成工具用法](../tests/integration/README.md)。 |
 | 为什么换卡后文件变大，9999 MiB 能保留多久？ | [码率控制、同源画质比较与回放容量](guides/rate-control.md)。 |
-| 为什么选择这套实现？ | [独立插件、物理身份和资源寿命](adr/0001-vpl-device-binding.md)；[同卡 Texture 与内部表面](adr/0002-texture-delivery.md)；[跨卡 Staging 的工程化方向](adr/0003-cross-adapter-staging.md)。 |
+| 为什么选择这套实现？ | [独立插件、物理身份和资源寿命](adr/0001-vpl-device-binding.md)；[同卡 Texture 与内部表面](adr/0002-texture-delivery.md)；[跨卡 Staging 的工程化方向](adr/0003-cross-adapter-staging.md)、[统一 HEVC 入口](adr/0004-hevc-entry.md)。 |
 | 下一个正式行为如何讨论、实现与验收？ | [活动 Change 与历次归档](../openspec/changes/)。长期技术候选见 [Issue #3](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3)。 |
-| 工程复审曾建议保留 Raw，今天还适用吗？ | [Raw 入口与迁移代价（待决 ADR）](adr/0004-hevc-entry.md)重新审视报告 09、10 当时的兼容建议。main 的 Raw 功能、P1 原件和后端平面输入仍可独立查阅。 |
+| 已验收基线经过哪些验证，还有哪些边界？ | [单入口跨卡候选](research/cross-adapter/production-candidate.md)记录代码边界、启动交叉、布局、完整 Mover、产物身份、52 轮资源对照、Time Spy、日常使用及证据边界。 |
+| 工程复审曾建议保留 Raw，今天还适用吗？ | [统一入口决策与历史配置影响](adr/0004-hevc-entry.md)重新审视报告 09、10 当时的兼容建议。历史 Raw 功能、P1 原件和后端平面输入仍可独立查阅。 |
 
 ## 按问题查研究原件
 

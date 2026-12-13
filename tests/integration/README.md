@@ -1,4 +1,4 @@
-# P1 Integration & Clean-Room Verification Tools
+# HEVC integration and clean-room verification tools
 
 Reproducible local verification harnesses for `obs-qsv-multiadapter` on Windows x64 (OBS Studio `33.0.3`, HAGS enabled). All runtime artifacts, Portable OBS instances, and media outputs stay strictly inside gitignored `_sandbox/`.
 
@@ -18,6 +18,10 @@ Reproducible local verification harnesses for `obs-qsv-multiadapter` on Windows 
 3. Place portable `ffmpeg.exe` and `ffprobe.exe` in `_sandbox/tools/ffmpeg/`.
 
 ## Running Verification Suites
+
+The current production candidate registers only `obs_qsv_ma_hevc_texture`. The backend plane-input tests remain useful independently. Historical Raw result sets describe their frozen versions. Long-duration soaks and whole-machine/game benchmarks require maintainer coordination.
+
+The E2E runner records the loaded plugin path and SHA-256 in `loaded-plugin.json`, and retains `obs.log` and local wall-clock start request times in `start-requests.json`. `--adapter-key` explicitly selects the target GPU. An unset key uses the identified render GPU. `--output-width` and `--output-height` set the requested output. Verification expects the actual OBS main-mix alignment (width down to 4, height down to 2).
 
 ### 1. Standalone Unit Tests (no GPU required)
 ```powershell
@@ -41,7 +45,7 @@ Run from `_sandbox/obs-portable/bin/64bit/` (or `_sandbox/obs-clean/bin/64bit/` 
 .\qsv_ma_obs_host_test.exe
 .\qsv_ma_obs_host_test.exe --pure-libobs-attribution 15
 ```
-- Default mode verifies first-run `adapter_id` materialization & unavailable key preservation, same-process concurrent `obs_qsv11_hevc` + `obs_qsv_ma_hevc`, shared-encoder concurrency, real `obs_encoder_set_frame_rate_divisor(enc, 2)`, VBR/CQP smoke, and `BGRA -> NV12` / `P010` + HDR `PQ` rejection.
+- Default mode verifies first-run `adapter_id` materialization & unavailable key preservation, same-process concurrent `obs_qsv11_hevc` + `obs_qsv_ma_hevc_texture`, shared-encoder concurrency, real `obs_encoder_set_frame_rate_divisor(enc, 2)`, VBR/CQP smoke, and rejection of output without active NV12 textures, CPU-only scaling, high-bit-depth formats and HDR. Both official/plugin stop orders are checked.
 - `--pure-libobs-attribution 15` loads **only** `obs-x264.dll` and `obs-ffmpeg.dll` (zero `obs-websocket`, zero Qt, zero `obs-qsv-multiadapter`) and executes 15 official `replay_buffer` Start/Stop cycles to reproduce the upstream OBS `33.0.3` `libobs/obs-output.c` `+2 handles/cycle` baseline independently.
 
 ### 4. Isolated Portable OBS 33.0.3 End-to-End & Clean-Room Attribution Runner
@@ -52,13 +56,14 @@ Run from `_sandbox/obs-portable/bin/64bit/` (or `_sandbox/obs-clean/bin/64bit/` 
 - Uses bounded timeouts for all status/file waits and fails explicitly if process/handle sampling fails.
 
 ```powershell
-python tests\integration\run_portable_obs_suite.py --mode e2e
-python tests\integration\run_portable_obs_suite.py --mode b1-soak50 --cycles 52
+python tests\integration\run_portable_obs_suite.py --mode e2e --out-dir _sandbox/test-out/same
+python tests\integration\run_portable_obs_suite.py --mode e2e --adapter-key <persistent-key> --out-dir _sandbox/test-out/cross
+python tests\integration\run_portable_obs_suite.py --mode b1-soak50 --cycles 52 --adapter-key <persistent-key>
 python tests\integration\run_portable_obs_suite.py --mode qsv11-normal --cycles 8
 python tests\integration\run_portable_obs_suite.py --mode clean-manual-gui --cycles 7
 ```
-- `--mode e2e`: Hybrid MP4 Recording, 4-track Replay Buffer, shared-encoder concurrency, 15s static-source 1440p60 smoke (`outputSkippedFrames == 0`), and `ffprobe`/`ffmpeg -xerror` verification.
-- `--mode b1-soak50`: Clean-room 52-cycle comparison between pristine `_sandbox/obs-clean/` (`obs_x264`, zero plugin) and `_sandbox/obs-portable/` (`obs_qsv_ma_hevc` UHD 770) with per-cycle CSVs, per-object-type handle diffs, and primary acceptance checked after equal `+15s` rest.
+- `--mode e2e`: Hybrid MP4 Recording, 4-track Replay Buffer, shared-encoder concurrency, 15s dynamic-source 60fps smoke (`outputSkippedFrames == 0`), and `ffprobe`/`ffmpeg -xerror` verification.
+- `--mode b1-soak50`: Clean-room 52-cycle comparison between pristine `_sandbox/obs-clean/` (`obs_x264`, zero plugin) and `_sandbox/obs-portable/` (the selected `obs_qsv_ma_hevc_texture` GPU) with per-cycle CSVs, per-object-type handle diffs, and equal `+15s` rest. Each group saves the OBS log through exit, both idle endpoints in `resources.json`, and `loaded-plugin.json` (null after checking the clean process). For the cross-adapter comparison, supply the target key and verify the bound GPU and input mode in the log. Each group writes start attempts and errors, observed active/inactive states and stable filenames to `requests.jsonl`. Cross-check these with the actual start, write and stop lines in `obs.log`. The numerical handle gate compares against x264, which does not exercise OBS GPU texture delivery. A failed comparison calls for a matching texture control before attributing the difference to the plugin. Use the recorded private bytes, thread samples and exit diagnostics to judge the remaining resource criteria.
 - `--mode qsv11-normal`: Normal-interval check (`2.5s` active + `2.0s` stop rest + `+15s` final rest) on pristine `_sandbox/obs-clean/` using official `obs_qsv11_hevc`.
 - `--mode clean-manual-gui`: Launches pristine `_sandbox/obs-clean/` with `obs-websocket` explicitly **disabled** (`server_enabled=false`), zero plugins/scripts, and samples per-object-type handles across manual native GUI Replay Buffer clicks.
 
@@ -70,3 +75,21 @@ The Python verifier unit tests are registered with CTest when a Python 3 interpr
 To repeat the first-selection GUI check, start a fresh sandbox Portable advanced-output profile with x264 recording and no saved adapter key. In Settings → Output → Recording select the multi-adapter HEVC encoder, leave the GPU preselection untouched and save the output settings. Inspect the profile’s `recordEncoder.json`, restart the same profile, record, and compare the saved PCI key with the binding log. Closing OBS while recording is active shows OBS's native active-output confirmation dialog. Confirm it to exercise normal output finalization and shutdown.
 
 The `b1-soak50` mode verifies every saved replay from both the clean x264 control and plugin groups, including codec identity, all expected AAC tracks, packet timestamps, per-track durations and software decoding.
+
+## Short Staging layout and failure matrix
+
+```powershell
+./_sandbox/build-release/qsv_ma_staging_tests.exe _sandbox/test-out/staging
+```
+
+This opt-in hardware executable exercises 24 dynamic NV12 frames at 2560×1440, 1920×1080 and exact 1918×1078. It compares independent Y/UV strides and cross-adapter Staging, key/PTS continuity, first-callback no-packet behavior, EOS packet accounting and failure after consuming the old slot. Invalid owner, array, geometry, usage, readiness and mutex key are checked. Software-decode every emitted HEVC stream and compare same-target Raw/Staging decoded NV12. This executable is deliberately outside automatic CTest GPU execution.
+
+## Full Smart Replay Mover fixture
+
+```powershell
+python tests/integration/run_smart_replay_mover.py --script _sandbox/baseline-review/upstream.lua --adapter-key <persistent-key> --out-dir _sandbox/test-out/mover
+```
+
+Supply the upstream v2.21.1 Lua script whose identity is recorded in the candidate report. The fixture loads that full script and the event-only observer, uses sandbox source/destination folders, and performs two saves/moves/restarts. It verifies actual module identity, the script's active-buffer confirmations, event order, absence of retry/safety timeout, four AAC tracks, full decode and strict dynamic frame markers. It retains result JSON, OBS log, resources and moved media. Notifications, sound, thumbnails, application detection and auto-start are disabled. The script's update-check temporary files are redirected inside the fixture directory.
+
+The short fixture uses 18000 seconds / 9999 MiB configuration with small saved files. Near-capacity files, prolonged operation and the maintainer's game workload remain separate verification scopes. Results and the preparation-control reproducer are in the [candidate report](../../docs/research/cross-adapter/production-candidate.md).

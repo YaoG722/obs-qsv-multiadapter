@@ -47,6 +47,8 @@ add_library(qsv_ma_core STATIC
   src/vpl-runtime.cpp
   src/vpl-encoder.hpp
   src/vpl-encoder.cpp
+  src/staging-reader.hpp
+  src/staging-reader.cpp
 )
 target_include_directories(qsv_ma_core PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -107,10 +109,13 @@ if(NOT OBS_QSV_MA_BACKEND_ONLY)
   #   <build>/package/obs-qsv-multiadapter/obs-qsv-multiadapter.dll
   #   <build>/package/obs-qsv-multiadapter/data/locale/*.ini
   set(PLUGIN_STAGE_DIR "${CMAKE_CURRENT_BINARY_DIR}/package/obs-qsv-multiadapter")
+  file(GLOB plugin_locales CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "data/locale/*.ini")
+  foreach(locale IN LISTS plugin_locales)
+    configure_file("${locale}" "${PLUGIN_STAGE_DIR}/${locale}" COPYONLY)
+  endforeach()
   add_custom_command(TARGET obs-qsv-multiadapter POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "${PLUGIN_STAGE_DIR}/data/locale"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:obs-qsv-multiadapter>" "${PLUGIN_STAGE_DIR}/obs-qsv-multiadapter.dll"
-    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/data/locale" "${PLUGIN_STAGE_DIR}/data/locale"
     COMMENT "Staging OBS 33 plugin package to ${PLUGIN_STAGE_DIR}"
   )
 else()
@@ -120,6 +125,9 @@ endif()
 if(BUILD_TESTS)
   enable_testing()
   find_package(Python3 COMPONENTS Interpreter QUIET)
+  add_executable(qsv_ma_staging_tests tests/staging_delivery_tests.cpp)
+  target_compile_options(qsv_ma_staging_tests PRIVATE /W4 /EHsc /utf-8)
+  target_link_libraries(qsv_ma_staging_tests PRIVATE qsv_ma_core)
   add_executable(qsv_ma_handle_probe EXCLUDE_FROM_ALL experiments/vpl-probe/get_handle_probe.cpp)
   target_link_libraries(qsv_ma_handle_probe PRIVATE qsv_ma_core)
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit_tests.cpp")
