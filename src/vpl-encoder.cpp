@@ -36,9 +36,9 @@ const char *LowPowerToString(uint16_t lp) noexcept
 {
 	switch (lp) {
 	case MFX_CODINGOPTION_ON:
-		return "ON (VDENC)";
+		return "ON";
 	case MFX_CODINGOPTION_OFF:
-		return "OFF (VME)";
+		return "OFF";
 	case MFX_CODINGOPTION_UNKNOWN:
 		return "UNKNOWN (Driver Default)";
 	default:
