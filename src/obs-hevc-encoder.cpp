@@ -318,10 +318,8 @@ obs_properties_t *HevcGetProperties(void * /*data*/)
 		obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU7"),
 					     "TU7");
 
-		obs_property_t *profileList = obs_properties_add_list(
-			props, "profile", obs_module_text("Property.Profile"), OBS_COMBO_TYPE_LIST,
-			OBS_COMBO_FORMAT_STRING);
-		obs_property_list_add_string(profileList, "main", "main");
+		obs_properties_add_text(props, "format_info", obs_module_text("Property.Format"),
+					OBS_TEXT_INFO);
 
 		obs_property_t *rcList = obs_properties_add_list(
 			props, "rate_control", obs_module_text("Property.RateControl"),
@@ -339,6 +337,7 @@ obs_properties_t *HevcGetProperties(void * /*data*/)
 		obs_property_t *pMaxBitrate = obs_properties_add_int(
 			props, "max_bitrate", obs_module_text("Property.MaxBitrate"), 50, 200000,
 			50);
+		obs_property_set_long_description(pMaxBitrate, obs_module_text("Property.MaxBitrate.Desc"));
 		obs_property_int_set_suffix(pMaxBitrate, " Kbps");
 
 		obs_properties_add_int(props, "cqp", obs_module_text("Property.CQP"), 1, 51, 1);
@@ -352,6 +351,7 @@ obs_properties_t *HevcGetProperties(void * /*data*/)
 		obs_property_t *latList = obs_properties_add_list(
 			props, "latency", obs_module_text("Property.Latency"), OBS_COMBO_TYPE_LIST,
 			OBS_COMBO_FORMAT_STRING);
+		obs_property_set_long_description(latList, obs_module_text("Property.Latency.Desc"));
 		obs_property_list_add_string(latList, obs_module_text("Property.Latency.UltraLow"),
 					     "ultra-low");
 		obs_property_list_add_string(latList, obs_module_text("Property.Latency.Low"),
