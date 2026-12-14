@@ -17,11 +17,7 @@ cmake --build --preset windows-release
 ctest --preset windows-release
 ```
 
-The preset uses the `_sandbox/build-release/` directory and leaves the
-compiler's standard optimized Release flags in effect. Record the compiler,
-SDK, dependency revisions, preset, and built DLL SHA-256 with any performance
-measurement. Do not reuse a build directory after changing configurations or
-manually overriding its cached compiler flags.
+The preset builds into `_sandbox/build-release/` with the standard optimized Release flags. Use a fresh build directory whenever you change configurations or compiler flags. For benchmark or release builds, record the compiler, SDK, dependency revisions, preset, and built DLL SHA-256 alongside your results.
 
 Built OBS 33 plugin package is staged under the selected build directory, for example `_sandbox/build-release/package/obs-qsv-multiadapter/` when using the `windows-release` preset (`obs-qsv-multiadapter.dll` + `data/locale/*.ini`). Deploy only into an isolated Portable OBS instance such as `_sandbox/obs-portable/`.
 
@@ -47,9 +43,9 @@ OBS supplies obs.dll. D3D11, DXGI and UCRT come from Windows. The plugin statica
 
 Compare the [OBS 33.0.3 x64 installer and ZIP](https://github.com/obsproject/obs-studio/releases/tag/33.0.3) with the built DLL using `dumpbin /headers /dependents`. The official obs64.exe and obs-qsv11.dll report linker 14.44. Both import MSVCP140, VCRUNTIME140 and VCRUNTIME140_1, as does the plugin. The installer contains VC_redist.x64.exe 14.40.33810.0. The ZIP contains no private copies. OBS checks [MSVCP140 minor version 40 at startup](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/frontend/obs-main.cpp#L831-L847) and its [updater](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/frontend/updater/updater.cpp#L86-L110) uses the same threshold to decide whether to download and install an update.
 
-[Microsoft requires](https://learn.microsoft.com/en-us/cpp/porting/binary-compat-2015-2017) a shared x64 v14 redistributable at least as recent as the newest component's build tools. The 14.40 runtime in the OBS installer predates 14.44, so a system with only that runtime needs an update for supported use. A matching or newer system runtime already covers both. Recheck when changing toolsets. To examine loader dependencies, compare the named imports from each DLL with the exports of the corresponding x64 runtime. A complete match alone cannot establish runtime compatibility.
+[Microsoft requires](https://learn.microsoft.com/en-us/cpp/porting/binary-compat-2015-2017) a shared x64 v14 redistributable at least as recent as the newest component's build tools. Because the 14.40 runtime bundled in the OBS installer predates 14.44, a system with only that older runtime needs an update; a matching or newer system runtime already covers both. Recheck this requirement whenever changing toolsets.
 
-### Build local review assets
+### Package a release
 
 Use Python 3.10+ and Git in an x64 Visual Studio developer PowerShell. Extract the complete [OBS Studio 33.0.3 Windows x64 ZIP](https://github.com/obsproject/obs-studio/releases/tag/33.0.3) including `core` under `_sandbox/obs-clean`. Keep `core` beside `bin` and `data` in any Portable copy. It contains built-in modules such as obs-x264 and the streaming services. The script verifies obs.dll by SHA-256. Run from a clean checkout with the two local Git repositories above, or from a fresh extraction of the companion source ZIP.
 
@@ -81,8 +77,9 @@ lib /nologo /machine:x64 /def:_sandbox/imports/obs.def /out:_sandbox/imports/obs
 if ($LASTEXITCODE) { throw "Import library generation failed" }
 ```
 
-For an approved build, record the source and dependency hashes, compiler, SDK, flags and SHA-256 of the loaded DLL. Inspect dumpbin /exports /dependents and the version resource. Expect OBS module entry points, obs.dll, Windows system libraries and the x64 Visual C++ runtime (MSVCP140, VCRUNTIME140, VCRUNTIME140_1 and UCRT on the review build). The dispatcher is static. The Intel driver supplies the hardware runtime separately.
+For a release build, record the source and dependency revisions, compiler, SDK, flags and SHA-256 of the loaded DLL. Inspect `dumpbin /exports /dependents` and the version resource: expect OBS module entry points, `obs.dll`, Windows system libraries and the x64 Visual C++ runtime (`MSVCP140`, `VCRUNTIME140`, `VCRUNTIME140_1` and UCRT). The VPL dispatcher is linked statically, while the Intel graphics driver provides the hardware runtime separately.
 
-Package one plugin folder with DLL, both locale files, [GPL text](../../LICENSE), the [QSV and libobs notices](../../NOTICE.txt), the [Intel MIT notice](https://github.com/intel/libvpl/blob/ec718e8ede859f16d29c3cdeba3a3025031bc83d/LICENSE) and [upstream notices](https://github.com/intel/libvpl/blob/ec718e8ede859f16d29c3cdeba3a3025031bc83d/third-party-programs.txt). Exclude OBS binaries, drivers, runtime DLLs, test data and debug files. Verify the extracted package in Portable OBS.
-
-Provide a companion source archive alongside the Windows ZIP with the exact plugin tree including build and installation instructions, the pinned dispatcher source and the complete [libobs directory](https://github.com/obsproject/obs-studio/tree/f2aa9ce69caa7239ef26660b5889de4f53d9880e/libobs) and OBS COPYING file. The build uses a separate official obs.dll to generate the import library. Keep the [matching OBS source](https://github.com/obsproject/obs-studio/tree/f2aa9ce69caa7239ef26660b5889de4f53d9880e) identifiable when updating this dependency. Include dependency revisions and the import library recipe above. The automatic project archive omits these external trees. Rebuild from the companion archive before publishing. Supply SHA-256 checksums for both archives. Keep published assets immutable and use a new version for fixes.
+Package contents and companion source archive:
+- **Windows plugin ZIP**: one `obs-qsv-multiadapter/` folder containing the DLL, both locale files, [GPL text](../../LICENSE), [QSV and libobs notices](../../NOTICE.txt), the [Intel MIT notice](https://github.com/intel/libvpl/blob/ec718e8ede859f16d29c3cdeba3a3025031bc83d/LICENSE) and [upstream notices](https://github.com/intel/libvpl/blob/ec718e8ede859f16d29c3cdeba3a3025031bc83d/third-party-programs.txt). Exclude OBS binaries, drivers, runtime DLLs, test data and debug files, then verify the extracted folder in Portable OBS.
+- **Companion source ZIP**: the exact plugin source tree with build and installation instructions, the pinned VPL dispatcher source, the complete [libobs directory](https://github.com/obsproject/obs-studio/tree/f2aa9ce69caa7239ef26660b5889de4f53d9880e/libobs) and OBS `COPYING`, plus dependency revisions and the import-library recipe above (GitHub's automatic source archive omits external trees). Rebuild from the companion archive before publishing to confirm it is self-contained.
+- **Checksums and versioning**: publish SHA-256 checksums for both archives, keep published assets immutable, and cut a new version for fixes.
