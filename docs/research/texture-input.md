@@ -34,6 +34,8 @@ OBS 将合成画面转换为 NV12 后，普通帧输入路径需要提供 CPU �
 
 分别测试直接提交、显式 Flush、Flush 后等待 event。两卡三种模式均解码出正确的四相顺序，首周期亮度均值约 43.5、88.4、133.3、178.5。无显式 Flush 的结果支持当前设备上的实现。单独复制时，B580 和 UHD 的命令提交加 Flush 分别只花 0.117 和 0.053 ms，观察到事件完成却用了 0.282 和 2.213 ms。无 Flush 编码时 GetSurfaceForEncode 最大等待 12.9 和 2.9 ms。提交、完成和表面池可用性需要分别测量。
 
+没有在途编码任务时，探针获取表面的平均耗时在 B580 和 UHD 上分别为 0.047 和 0.023 ms。在早期 B580 同卡 OBS 集成测试中，使用动态标记源输出 1440p60，两个编码实例各自在前 300 帧中出现四次超过 1 ms 的表面获取，最大值分别为 4.059 和 4.959 ms。后续观察窗口回到微秒级，获取表面阶段没有记录到显式等待最早提交的编码任务。后续分析可分别统计启动和稳定阶段，并单独测量 GPU 复制完成时间。这组观测未定位驱动内部的等待原因。[探针和集成测试记录](https://github.com/YaoG722/obs-qsv-multiadapter/blob/b9aa66e915f5e20513258772e0985bee919ff520/docs/research/same-adapter/08-same-adapter-texture-architecture.md#10-同卡-obs-集成与隔离回归)
+
 ## 与 OBS 内置 QSV 的同卡性能对照
 
 固定 B580 渲染和编码，先测试 OBS 内置 QSV，再测试[插件同卡版本](https://github.com/YaoG722/obs-qsv-multiadapter/commit/75df7f7)。两组均使用托盘 Portable OBS、单独回放、1440p60 NV12 Rec.709 有限范围、ICQ 28、TU4、两秒 GOP、B2、四轨 AAC。核对进程实际加载模块，两组退出时的性能记录均没有 download_frame。
