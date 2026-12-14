@@ -65,6 +65,19 @@ Both paths share the same VPL encoder backend. GPU selection lets you distribute
 
 Read more in the [architecture documentation](docs/architecture.md).
 
+## Performance
+
+Time Spy, Core i5-14600K with Arc B580 rendering, OBS 33.0.3, 1440p60 HEVC ICQ 28 Replay Buffer, HAGS enabled. The v0.1.0 build was tested twice per encoding configuration and once without OBS.
+
+| Encoding configuration | Mean Graphics Score | vs. no OBS | vs. built-in QSV |
+| --- | ---: | ---: | ---: |
+| No OBS | 14957 | — | — |
+| Built-in QSV · B580 | 14575 | −2.55% | — |
+| Plugin · B580 | 14566 | −2.61% | −0.06% |
+| Plugin · UHD 770 | 13973.5 | −6.58% | −4.13% |
+
+All six OBS runs reported zero render misses and encoding skips during the scored graphics tests. Same-adapter performance was close to built-in QSV, while cross-adapter delivery and encoding on UHD 770 incurred additional end-to-end cost. See the [v0.1.0 performance baseline](docs/research/benchmark-v0.1.0.md) for individual runs, capture coverage, settings, output checks, bitrate and hardware observations.
+
 ## Documentation & development
 
 - [User guide](docs/guides/user-guide.md) — installation, configuration and troubleshooting

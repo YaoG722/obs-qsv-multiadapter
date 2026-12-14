@@ -12,6 +12,12 @@
 | [HEVC settings from OBS to the bitstream](guides/encoder-settings.md) | English |
 | [Contributing](../CONTRIBUTING.md) | English |
 
+## Performance benchmarks / 性能测试
+
+[v0.1.0 performance baseline (English)](research/benchmark-v0.1.0.md) · [v0.1.0 性能基线（简体中文）](research/benchmark-v0.1.0.zh-CN.md)
+
+Time Spy, individual runs, matched capture windows, encoding settings, bitrate and hardware observations.
+
 ## Technical studies / 技术研究
 
 The following studies are written in Simplified Chinese. They describe the implementation choices, experiments and observed results.

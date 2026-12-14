@@ -41,6 +41,8 @@ rigaya 的 HEVC 8-bit normal 两组独立样本给出了相似方向。下表按
 | 相近画质下的码率与性能 | 各卡编码同一参考帧序列，核对帧序、色域/范围、裁剪、GOP、编码耗时。选多组 ICQ，在多段素材上比较相近 VMAF/PSNR 的工作点，回看运动细节和伪影，再测实际负载。 |
 | 帧交付机制的独立影响 | 固定源、目标 GPU、驱动、输入、PTS 和有效编码参数，只换传输。用动态 Y/U/V 验证内容、顺序和重复帧，再按相同区间比较同步等待、回调占用及输出。 |
 
+正式版本的 Time Spy 对照在相同用户设置下再次观察到不同 GPU 的码率差异：UHD 770 在 GT1、GT2 片段中的视频码率分别约为插件 B580 的 2.94 倍、1.81 倍。该实验比较端到端性能，不匹配输出画质，亦不替代上述同源实验。完整数据见 [v0.1.0 性能基线](../research/benchmark-v0.1.0.zh-CN.md)。
+
 ## 回放缓存容量与时长
 
 OBS 33.0.3 高级输出在 ICQ/CQP 下将配置的时间和容量同时交给回放缓冲；其 CBR/VBR 分支传给回放输出的大小限制为零。回放 mux 按压缩包大小和 DTS 管理队列，并按关键帧成组清理。9999 MiB 是包数据预算，进程工作集和最终 MP4 字节数另有开销。[高级输出设置](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/frontend/utility/AdvancedOutput.cpp) · [回放队列](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/plugins/obs-ffmpeg/obs-ffmpeg-mux.c#L973-L1045)
