@@ -8,7 +8,7 @@ This is an implementation and verification guide. [OpenSpec](../../openspec/spec
 
 | OBS key and default | Request and interpretation |
 |---|---|
-| adapter_id, initially unset | Lists physical HEVC-capable Intel adapters and preselects the render GPU when it supports HEVC; otherwise requires an explicit choice. Saved keys resolve by [hardware identity](../../openspec/specs/adapter-selection/spec.md), allowing a unique same-model rematch with a warning, and failing cleanly when a saved GPU is missing or ambiguous. |
+| adapter_id, initially unset | Lists physical HEVC-capable Intel adapters and preselects the render GPU when it supports HEVC; otherwise requires an explicit choice. Saved keys resolve by [hardware identity](../../openspec/specs/adapter-selection/spec.md), allowing a unique same-model rematch with a warning, and failing cleanly when a saved GPU is missing or ambiguous. Codec enumeration alone cannot prove support for a particular configuration. |
 | profile, main | The OBS entry always supplies HEVC Main (1). The default key remains for existing profiles. Editing it does not enable Main10. The Profile list currently offers only Main. Official QSV can force Main10 for P010. A future 10-bit change should pair input format, profile, surfaces and signal metadata before adding choices. |
 | rate_control, CBR | CBR and VBR use bitrate (5000 kbps). VBR also uses max_bitrate (6000 kbps). Each active field accepts 50–200000 in the backend. The UI steps by 50. |
 | cqp, 23 | CQP alone sets QPI, QPP and QPB to the same 1–51 base value. Per-block decisions can differ. |
@@ -28,7 +28,7 @@ VBR uses the greater of target and maximum for the requested peak. A lower maxim
 
 Query outputs feed Init. Official HEVC lookahead is conditional on LowPower. This backend tries the requested depth, then zero on eligible configuration failures, repeating with driver-default power only for Auto. The observed Init null-pointer status has a narrowly scoped retry. Query and Init reject partial acceleration. Codec, rate method, NV12 and crop are checked, allowing zero crop fields at readback. Profile, frame rate and VUI are observable but lack equivalent hard rejection. Positive Query/Init statuses on a successful attempt are logged. The request and GetVideoParam logs do not expose every intermediate Query change.
 
-Check Main, 8-bit 4:2:0, dimensions, range and color metadata with `ffprobe`. Default/709 maps to 1/1/1, 601 to 6/6/6 and sRGB to 1/13/1 for primaries/transfer/matrix. Full range sets `VideoFullRange`; PQ and HLG are rejected. Verify decoded frame count, keyframes, timestamps and color against the input, and use the OBS log to confirm device binding and negotiated VPL parameters.
+Check Main, 8-bit 4:2:0, dimensions, range and color metadata with `ffprobe`. Default/709 maps to 1/1/1, 601 to 6/6/6 and sRGB to 1/13/1 for primaries/transfer/matrix. Full range sets `VideoFullRange`; PQ and HLG are rejected. Match decoded frame count, keyframes, timestamps and color against the input. A file alone cannot prove device binding, power hint, TU or ICQ; check the OBS log for those.
 
 ## Reading negotiated values
 
@@ -40,7 +40,7 @@ Measured with the pre-release backend ([e08aec4](https://github.com/YaoG722/obs-
 | VBR 8000 / 6000 | 8000 / 8000 kbps, M=1 |
 | CQP 23 | 23/23/23 |
 
-For both VBR cases, UHD 770 retained lookahead depth 60, whereas B580 `Init` returned `-2` and succeeded after falling back to depth 0. The `libobs` UHD default CBR case returned 5000 kbps and 1250/625 KB. Portable OBS 33.0.3 (`B580 → UHD`, ICQ 28) returned ICQ 28, GOP 120 and reference distance 3, producing a valid Main 2560×1440 60 fps `yuv420p` limited BT.709 recording.
+For both VBR cases, UHD 770 retained lookahead depth 60, whereas B580 `Init` returned `-2` and succeeded after falling back to depth 0. The `libobs` UHD default CBR case returned 5000 kbps and 1250/625 KB. Portable OBS 33.0.3 (`B580 → UHD`, ICQ 28) returned ICQ 28, GOP 120 and reference distance 3, producing a valid Main 2560×1440 60 fps `yuv420p` limited BT.709 recording. These short checks establish parameter mapping and decodability; they do not measure long-term bitrate convergence or rank hardware.
 
 ### Low Power on UHD 770
 
@@ -52,4 +52,4 @@ On 2026-12-13, the same Release backend ([e08aec4](https://github.com/YaoG722/ob
 | Off | Off | 91.8 | 4,322,486 |
 | On | On | 121.9 | 6,276,497 |
 
-All three runs returned 120 packets and decoded without errors, with Auto and On producing byte-identical HEVC output. In this standalone backend sample, enabling Low Power increased throughput by 33% and output size by 45% compared with Off. Because it measures backend encoding in isolation (without OBS frame delivery or visual-quality checks), treat it as a directional throughput reference. The [earlier probe](../research/device-binding.md) used different inputs and passed `UNKNOWN` directly for Auto, whereas the plugin tries `ON` first.
+All three runs returned 120 packets and decoded without errors, with Auto and On producing byte-identical HEVC output. On increased throughput by 33% and packet bytes by 45% versus Off in this sample. A single run per setting cannot establish a speed difference between Auto and On. This test excludes OBS delivery, startup and input generation, and did not measure visual quality, power draw or game performance. The [earlier probe](../research/device-binding.md) used different inputs and timing, and passed `UNKNOWN` directly for Auto, whereas the plugin tries `ON` first.
