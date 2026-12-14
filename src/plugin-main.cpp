@@ -26,7 +26,8 @@ bool obs_module_load(void)
 {
 	try {
 		blog(LOG_INFO,
-		     "[obs-qsv-ma] Loading obs-qsv-multiadapter (HEVC SDR NV12)");
+		     "[obs-qsv-ma] Loading obs-qsv-multiadapter %s (%s, HEVC SDR NV12)",
+		     QSV_MA_VERSION, QSV_MA_REVISION);
 
 		std::string err;
 		const auto adapters = qsv_ma::VplRuntime::Instance().GetAdapters(&err);

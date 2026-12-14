@@ -85,7 +85,13 @@ if(NOT OBS_QSV_MA_BACKEND_ONLY)
     "#define OBS_DATA_PATH \"data\"\n"
   )
 
+  set(QSV_MA_REVISION "local" CACHE STRING "Commit hash for a clean build")
+  if(NOT QSV_MA_REVISION STREQUAL "local" AND NOT QSV_MA_REVISION MATCHES "^[0-9a-f]+$")
+    message(FATAL_ERROR "Use a hexadecimal commit ID or local")
+  endif()
+  configure_file(src/version.rc.in generated/version.rc @ONLY)
   add_library(obs-qsv-multiadapter MODULE
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/version.rc"
     src/plugin-main.cpp
     src/obs-hevc-encoder.cpp
   )
@@ -95,6 +101,8 @@ if(NOT OBS_QSV_MA_BACKEND_ONLY)
     "${CMAKE_CURRENT_BINARY_DIR}/generated"
   )
   target_compile_definitions(obs-qsv-multiadapter PRIVATE
+    QSV_MA_VERSION="${PROJECT_VERSION}"
+    QSV_MA_REVISION="${QSV_MA_REVISION}"
     NOMINMAX
     WIN32_LEAN_AND_MEAN
     _CRT_SECURE_NO_WARNINGS
@@ -148,6 +156,12 @@ if(BUILD_TESTS)
     target_compile_definitions(qsv_ma_handle_diff PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     target_compile_options(qsv_ma_handle_diff PRIVATE /W4 /EHsc /utf-8)
     target_link_libraries(qsv_ma_handle_diff PRIVATE ntdll)
+  endif()
+
+  if(Python3_Interpreter_FOUND AND Python3_VERSION VERSION_GREATER_EQUAL "3.10")
+    add_test(NAME packaging_unit_tests
+      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_packaging.py")
+    set_tests_properties(packaging_unit_tests PROPERTIES LABELS "unit;python")
   endif()
 
   if(Python3_Interpreter_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/test_portable_verifier.py")

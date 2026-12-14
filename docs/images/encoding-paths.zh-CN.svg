@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="438" viewBox="0 0 960 438" role="img" aria-labelledby="title desc">
+  <title id="title">Intel 多 GPU 编码</title>
+  <desc id="desc">示例：Arc 负责 OBS 渲染. 同卡编码: GPU 内纹理复制. 跨卡编码: 读回 / 上传. 统一 Intel VPL 2.x 编码后端.</desc>
+  <defs>
+    <marker id="same" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#81a9ff"/></marker>
+    <marker id="cross" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#5ed5c8"/></marker>
+    <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse"><path d="M28 0H0V28" fill="none" stroke="#94a3b8" stroke-opacity=".055" stroke-width="1"/></pattern>
+  </defs>
+  <rect x="1" y="1" width="958" height="436" rx="18" fill="#111b29" stroke="#405168"/>
+  <rect x="1" y="1" width="958" height="436" rx="18" fill="url(#grid)"/>
+  <g font-family="Segoe UI, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+    <text x="34" y="39" font-size="23" font-weight="600" fill="#f1f5f9">Intel 多 GPU 编码</text>
+    <text x="926" y="38" font-size="16" text-anchor="end" fill="#aebfd3">示例：Arc 负责 OBS 渲染</text>
+    <!-- Physical adapter boundaries -->
+    <rect x="34" y="62" width="376" height="294" rx="13" fill="#192638" stroke="#62758f" stroke-width="1.3"/>
+    <rect x="638" y="62" width="288" height="294" rx="13" fill="#192638" stroke="#62758f" stroke-width="1.3"/>
+    <g fill="none" stroke="#a8bdd8" stroke-width="1.6" stroke-linecap="round">
+      <rect x="56" y="83" width="21" height="21" rx="3"/><rect x="62" y="89" width="9" height="9" rx="1"/>
+      <path d="M60 79V83M67 79V83M74 79V83M60 104V108M67 104V108M74 104V108M52 87H56M52 94H56M52 101H56M77 87H81M77 94H81M77 101H81"/>
+      <rect x="660" y="83" width="21" height="21" rx="3"/><rect x="666" y="89" width="9" height="9" rx="1"/>
+      <path d="M664 79V83M671 79V83M678 79V83M664 104V108M671 104V108M678 104V108M656 87H660M656 94H660M656 101H660M681 87H685M681 94H685M681 101H685"/>
+    </g>
+    <text x="92" y="100" font-size="20" font-weight="600" fill="#e5eefb">Intel Arc 独显</text>
+    <text x="696" y="100" font-size="20" font-weight="600" fill="#e5eefb">Intel 核显</text>
+    <!-- Renderer -->
+    <rect x="56" y="121" width="332" height="78" rx="9" fill="#25354b" stroke="#60748d"/>
+    <g stroke="#c2d0e2" stroke-width="1.8" fill="none" stroke-linecap="round"><rect x="76" y="139" width="29" height="21" rx="3"/><path d="M90.5 160V167M82 167H99"/></g>
+    <text x="121" y="150" font-size="19" font-weight="600" fill="#f1f5f9">游戏与 OBS 渲染</text>
+    <text x="121" y="175" font-size="15" fill="#b2c4d8">OBS NV12 纹理</text>
+    <!-- Same-adapter route -->
+    <path d="M88 199V271" fill="none" stroke="#81a9ff" stroke-width="2.4" marker-end="url(#same)"/>
+    <text x="110" y="226" font-size="17" font-weight="600" fill="#a7c3ff">同卡编码</text>
+    <text x="110" y="247" font-size="15" fill="#b4c6e2">GPU 内纹理复制</text>
+    <!-- Cross-adapter route -->
+    <path d="M388 160H524V197" fill="none" stroke="#5ed5c8" stroke-width="2.4" marker-end="url(#cross)"/>
+    <text x="524" y="143" text-anchor="middle" font-size="16" font-weight="600" fill="#82e0d6">跨卡编码</text>
+    <rect x="438" y="200" width="172" height="58" rx="8" fill="#193c43" stroke="#55afa8"/>
+    <text x="524" y="222" text-anchor="middle" font-size="16" font-weight="600" fill="#b8f1e9">Staging</text>
+    <text x="524" y="243" text-anchor="middle" font-size="14.5" fill="#b7dbd8">读回 / 上传</text>
+    <path d="M524 258V305H660" fill="none" stroke="#5ed5c8" stroke-width="2.4" marker-end="url(#cross)"/>
+    <!-- Encoding endpoints -->
+    <rect x="56" y="274" width="332" height="60" rx="9" fill="#233c66" stroke="#81a9ff" stroke-width="1.5"/>
+    <rect x="660" y="274" width="244" height="60" rx="9" fill="#21444b" stroke="#5ed5c8" stroke-width="1.5"/>
+    <text x="222" y="311" text-anchor="middle" font-size="19" font-weight="600" fill="#ecf3ff">HEVC 硬件编码</text>
+    <text x="782" y="311" text-anchor="middle" font-size="17" font-weight="600" fill="#e0f8f5">HEVC 硬件编码</text>
+    <!-- Common backend, not a subsequent transfer -->
+    <rect x="34" y="375" width="892" height="40" rx="9" fill="#243245" stroke="#52647d"/>
+    <circle cx="56" cy="395" r="4" fill="#81a9ff"/><circle cx="69" cy="395" r="4" fill="#5ed5c8"/>
+    <text x="84" y="401" font-size="17" font-weight="600" fill="#e5eefb">统一 Intel VPL 2.x 编码后端</text>
+    <text x="904" y="401" text-anchor="end" font-size="15" fill="#b9c9dc">选择其中一张 GPU</text>
+  </g>
+</svg>

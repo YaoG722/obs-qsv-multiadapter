@@ -173,7 +173,7 @@ const char *HevcGetName(void * /*type_data*/)
 	try {
 		return obs_module_text("Encoder.HEVC.Name");
 	} catch (...) {
-		return "QuickSync HEVC (Multi-Adapter)";
+		return "QuickSync HEVC (GPU Selection)";
 	}
 }
 
@@ -300,6 +300,29 @@ obs_properties_t *HevcGetProperties(void * /*data*/)
 		}
 		obs_property_set_modified_callback(adapterList, AdapterModified);
 
+		obs_property_t *rcList = obs_properties_add_list(
+			props, "rate_control", obs_module_text("Property.RateControl"),
+			OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+		obs_property_list_add_string(rcList, "CBR", "CBR");
+		obs_property_list_add_string(rcList, "VBR", "VBR");
+		obs_property_list_add_string(rcList, "CQP", "CQP");
+		obs_property_list_add_string(rcList, "ICQ", "ICQ");
+		obs_property_set_modified_callback(rcList, RateControlModified);
+
+		obs_property_t *pBitrate = obs_properties_add_int(
+			props, "bitrate", obs_module_text("Property.Bitrate"), 50, 200000, 50);
+		obs_property_int_set_suffix(pBitrate, " Kbps");
+
+		obs_property_t *pMaxBitrate = obs_properties_add_int(
+			props, "max_bitrate", obs_module_text("Property.MaxBitrate"), 50, 200000,
+			50);
+		obs_property_set_long_description(pMaxBitrate, obs_module_text("Property.MaxBitrate.Desc"));
+		obs_property_int_set_suffix(pMaxBitrate, " Kbps");
+
+		obs_properties_add_int(props, "cqp", obs_module_text("Property.CQP"), 1, 51, 1);
+		obs_properties_add_int(props, "icq_quality",
+				       obs_module_text("Property.ICQQuality"), 1, 51, 1);
+
 		obs_property_t *tuList = obs_properties_add_list(
 			props, "target_usage", obs_module_text("Property.TargetUsage"),
 			OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
@@ -318,32 +341,10 @@ obs_properties_t *HevcGetProperties(void * /*data*/)
 		obs_property_list_add_string(tuList, obs_module_text("Property.TargetUsage.TU7"),
 					     "TU7");
 
-		obs_property_t *profileList = obs_properties_add_list(
+		obs_property_t *profile = obs_properties_add_list(
 			props, "profile", obs_module_text("Property.Profile"), OBS_COMBO_TYPE_LIST,
 			OBS_COMBO_FORMAT_STRING);
-		obs_property_list_add_string(profileList, "main", "main");
-
-		obs_property_t *rcList = obs_properties_add_list(
-			props, "rate_control", obs_module_text("Property.RateControl"),
-			OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-		obs_property_list_add_string(rcList, "CBR", "CBR");
-		obs_property_list_add_string(rcList, "VBR", "VBR");
-		obs_property_list_add_string(rcList, "CQP", "CQP");
-		obs_property_list_add_string(rcList, "ICQ", "ICQ");
-		obs_property_set_modified_callback(rcList, RateControlModified);
-
-		obs_property_t *pBitrate = obs_properties_add_int(
-			props, "bitrate", obs_module_text("Property.Bitrate"), 50, 200000, 50);
-		obs_property_int_set_suffix(pBitrate, " Kbps");
-
-		obs_property_t *pMaxBitrate = obs_properties_add_int(
-			props, "max_bitrate", obs_module_text("Property.MaxBitrate"), 50, 200000,
-			50);
-		obs_property_int_set_suffix(pMaxBitrate, " Kbps");
-
-		obs_properties_add_int(props, "cqp", obs_module_text("Property.CQP"), 1, 51, 1);
-		obs_properties_add_int(props, "icq_quality",
-				       obs_module_text("Property.ICQQuality"), 1, 51, 1);
+		obs_property_list_add_string(profile, "Main", "main");
 
 		obs_property_t *pKeyint = obs_properties_add_int(
 			props, "keyint_sec", obs_module_text("Property.KeyintSec"), 0, 20, 1);
@@ -352,6 +353,7 @@ obs_properties_t *HevcGetProperties(void * /*data*/)
 		obs_property_t *latList = obs_properties_add_list(
 			props, "latency", obs_module_text("Property.Latency"), OBS_COMBO_TYPE_LIST,
 			OBS_COMBO_FORMAT_STRING);
+		obs_property_set_long_description(latList, obs_module_text("Property.Latency.Desc"));
 		obs_property_list_add_string(latList, obs_module_text("Property.Latency.UltraLow"),
 					     "ultra-low");
 		obs_property_list_add_string(latList, obs_module_text("Property.Latency.Low"),
@@ -432,10 +434,9 @@ void *HevcCreate(obs_data_t *settings, obs_encoder_t *encoder)
 			const std::string savedKey = savedKeyRaw ? savedKeyRaw : "";
 			const auto resolved = ResolveAdapter(allAdapters, savedKey, CodecKind::HEVC);
 			if (!resolved.ok) {
-				const std::string uiErr = FormatLocalizedMessage(
-					"Error.AdapterResolveFailed", resolved.error);
+				const char *uiErr = obs_module_text("Error.AdapterResolveFailed");
 				blog(LOG_ERROR, "%s %s", kLogPrefix, resolved.error.c_str());
-				obs_encoder_set_last_error(encoder, uiErr.c_str());
+				obs_encoder_set_last_error(encoder, uiErr);
 				return nullptr;
 			}
 			if (!resolved.warning.empty()) {

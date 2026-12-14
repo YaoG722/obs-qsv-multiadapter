@@ -34,6 +34,54 @@ int g_failures = 0;
 		}                                                                          \
 	} while (0)
 
+void CheckEncoderProperties(const char *locale, const char *name, const char *gpuLabel)
+{
+	obs_set_locale(locale);
+	const char *id = "obs_qsv_ma_hevc_texture";
+	const char *display = obs_encoder_get_display_name(id);
+	TEST_CHECK(display && std::strcmp(display, name) == 0, "Unexpected localized HEVC entry");
+	auto *settings = obs_encoder_defaults(id);
+	auto *props = obs_get_encoder_properties(id);
+	auto *gpu = obs_properties_get(props, "adapter_id");
+	auto *profile = obs_properties_get(props, "profile");
+	TEST_CHECK(gpu && std::strcmp(obs_property_description(gpu), gpuLabel) == 0,
+		   "Missing localized GPU selector");
+	TEST_CHECK(profile && obs_property_list_item_count(profile) == 1 &&
+			   std::strcmp(obs_property_list_item_string(profile, 0), "main") == 0 &&
+			   std::strcmp(obs_data_get_string(settings, "profile"), "main") == 0,
+		   "HEVC Main must be the only profile");
+	TEST_CHECK(std::strcmp(obs_data_get_string(settings, "rate_control"), "CBR") == 0 &&
+			   obs_data_get_int(settings, "bitrate") == 5000 &&
+			   obs_data_get_int(settings, "max_bitrate") == 6000 &&
+			   obs_data_get_int(settings, "icq_quality") == 23 &&
+			   obs_data_get_int(settings, "cqp") == 23 &&
+			   obs_data_get_int(settings, "keyint_sec") == 0 &&
+			   obs_data_get_int(settings, "bframes") == 3 &&
+			   std::strcmp(obs_data_get_string(settings, "target_usage"), "TU4") == 0 &&
+			   std::strcmp(obs_data_get_string(settings, "latency"), "normal") == 0 &&
+			   std::strcmp(obs_data_get_string(settings, "low_power"), "auto") == 0 &&
+			   !obs_data_get_bool(settings, "repeat_headers"), "Unexpected HEVC defaults");
+	obs_data_set_int(settings, "icq_quality", 28);
+	obs_data_set_string(settings, "latency", "low");
+	for (const std::string mode : {"ICQ", "CQP", "VBR", "CBR", "ICQ"}) {
+		obs_data_set_string(settings, "rate_control", mode.c_str());
+		obs_properties_apply_settings(props, settings);
+		auto visible = [&](const char *key) {
+			auto *prop = obs_properties_get(props, key);
+			return prop && obs_property_visible(prop);
+		};
+		TEST_CHECK(visible("bitrate") == (mode == "CBR" || mode == "VBR") &&
+				   visible("max_bitrate") == (mode == "VBR") &&
+				   visible("icq_quality") == (mode == "ICQ") &&
+				   visible("cqp") == (mode == "CQP"), "Wrong rate control fields");
+		TEST_CHECK(obs_data_get_int(settings, "icq_quality") == 28 &&
+				   std::strcmp(obs_data_get_string(settings, "latency"), "low") == 0,
+			   "Rate control change reset saved settings");
+	}
+	obs_properties_destroy(props);
+	obs_data_release(settings);
+}
+
 // Match the user-value JSON that OBS writes to the encoder settings file.
 void CheckReopenedSelection(obs_data_t *settings, const std::string &expectedKey)
 {
@@ -298,6 +346,9 @@ int main(int argc, char **argv)
 		obs_shutdown();
 		return 1;
 	}
+
+	CheckEncoderProperties("en-US", "QuickSync HEVC (GPU Selection)", "Encoding GPU");
+	CheckEncoderProperties("zh-CN", "QuickSync HEVC（可指定 GPU）", "编码 GPU");
 
 	// ---- Test 1: UI First-Run Persistence & Unavailable Saved Key Preservation (B3) ----
 	std::cout << "\n=== Test 1: Adapter Persistence & Unavailable Key Preservation (B3) ===\n";

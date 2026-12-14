@@ -9,12 +9,12 @@ copy pixels, encode, or log per frame.
 ## Build
 
 Use the repository's pinned OBS 33.0.3 references and isolated x64 Release
-dependencies. Keep the output and Portable OBS under _sandbox/.
+dependencies from the [build guide](../../docs/guides/build-and-test.md). Use an x64 Visual Studio Developer Command Prompt. Keep the output and Portable OBS under _sandbox/.
 
-    call "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat"
+    mkdir _sandbox\raw-pair
     git -C _refs\obs-studio show HEAD:frontend/api/obs-frontend-api.h > _sandbox\raw-pair\obs-frontend-api.h
     lib /nologo /machine:x64 /def:experiments\raw-delivery\frontend.def /out:_sandbox\raw-pair\frontend.lib
-    cl /nologo /std:c++17 /EHsc /utf-8 /O2 /LD /I_refs\obs-studio\libobs /I_sandbox\raw-pair /I_sandbox\build\generated experiments\raw-delivery\raw-delivery.cpp /Fo:_sandbox\raw-pair\raw-delivery.obj _sandbox\imports\obs.lib _sandbox\raw-pair\frontend.lib /link /IMPLIB:_sandbox\raw-pair\raw-delivery-import.lib /OUT:_sandbox\raw-pair\raw-delivery.dll
+    cl /nologo /std:c++17 /EHsc /utf-8 /O2 /LD /I_refs\obs-studio\libobs /I_sandbox\raw-pair /I_sandbox\build-release\generated experiments\raw-delivery\raw-delivery.cpp /Fo:_sandbox\raw-pair\raw-delivery.obj _sandbox\imports\obs.lib _sandbox\raw-pair\frontend.lib /link /IMPLIB:_sandbox\raw-pair\raw-delivery-import.lib /OUT:_sandbox\raw-pair\raw-delivery.dll
 
 Deploy the resulting DLL only to an isolated Portable OBS plugin directory.
 Launch the two conditions in separate OBS processes with the same capture scene

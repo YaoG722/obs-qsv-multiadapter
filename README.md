@@ -1,26 +1,78 @@
-# obs-qsv-multiadapter
+<h1 align="center">Intel QSV Multi-Adapter</h1>
 
-Standalone **OBS Studio 33+** hardware video encoder plugin for **Windows x64** that enables explicit, reliable Intel Quick Sync Video (QSV) GPU selection in multi-adapter Intel systems (e.g., Intel Arc dGPU rendering games & OBS + Intel UHD iGPU handling video encoding) using the modern **Intel VPL 2.x** API.
+<p align="center"><strong>Flexible Intel GPU encoding for OBS Studio</strong></p>
 
-## Project status · 2026-12-13
+<p align="center">
+  <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-64748b?style=flat-square">
+  <img alt="OBS Studio 33+" src="https://img.shields.io/badge/OBS%20Studio-33%2B-2563eb?style=flat-square">
+  <a href="LICENSE"><img alt="GPL-2.0-or-later" src="https://img.shields.io/badge/license-GPL--2.0--or--later-64748b?style=flat-square"></a>
+</p>
 
-| Available today | Evidence and scope |
-|---|---|
-| **Earlier same-adapter baseline** | The earlier implementation offered raw input and a separate texture encoder for the render adapter. The maintainer accepted B580 build `75df7f7` after a paired 14789/14729 official/plugin graphics score and zero render/output skips in the graphics-test windows. [Same-adapter acceptance](docs/research/same-adapter/08-same-adapter-texture-architecture.md) |
-| **Research build** | B580 rendering with UHD 770 encoding works through a dedicated source staging texture, one-frame delay and target-native upload. One full paired run scored 14587/13989 (official B580 / cross-adapter UHD), with zero render/output skips in both graphics windows and two decodable four-track replays. Short event-driven restarts succeeded. See the accepted baseline below for subsequent startup and replay validation. [Research and reproduction](docs/research/cross-adapter/09-cross-adapter-delivery.md) |
-| **On main · accepted baseline** | The maintainer accepted `34ed8af` on 2026-12-13. It provides one HEVC texture entry that selects the target GPU and uses same-adapter copy or single-slot cross-adapter Staging. Short layout, recording/replay, coexistence and full Smart Replay Mover checks are recorded with the loaded DLL identity. Two 52-cycle runs matched the empty texture control in handle growth. Paired Time Spy GT1 averaged 2.58% lower FPS with no render or encode skips. GT2 had no common capture window. Tray-mode game replay (1.59 GB), Mover restarts and a separate display capture were verified. A slight hitch on save remains unattributed. Neither five hours nor the 9999 MiB limit was tested. [Candidate evidence and limits](docs/research/cross-adapter/production-candidate.md) · [Quality, bitrate and replay capacity](docs/guides/rate-control.md) |
+<p align="center">
+  <a href="https://github.com/YaoG722/obs-qsv-multiadapter/releases"><strong>Download</strong></a> ·
+  <a href="docs/guides/user-guide.md">User guide</a> ·
+  English · <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-## Using and developing the plugin
+## Overview
 
-Start with the [build and Portable recording guide](docs/guides/build-and-test.md). The plugin coexists with official QSV and registers only `obs_qsv_ma_hevc_texture`. Choose the GPU and encoding parameters in this entry. The old raw ID is no longer registered. Use an active SDR NV12 texture with the selected GPU. The [architecture overview](docs/architecture.md) traces device binding, pixel ownership and packet delivery. For configuration, hardware comparisons, decisions and the original experiments, use the [documentation index](docs/README.md).
+Let your Intel Arc discrete GPU (dGPU) handle rendering while Intel integrated graphics (iGPU) encode video in OBS — or keep both tasks on Arc.
 
-## License & Third-Party Dependency Compatibility
+OBS already supports using Intel Quick Sync Video (QSV) alongside NVIDIA and AMD graphics. However, the built-in QSV encoder in OBS 33.0.3 does not offer an explicit GPU selector for Intel multi-GPU systems. **Intel QSV Multi-Adapter** is a third-party OBS Studio plugin that brings explicit Intel GPU selection to hardware encoding through an independent Intel VPL 2.x backend. It supports HEVC (H.265) encoding.
 
-This project is licensed under **GPL-2.0-or-later** ([LICENSE](LICENSE)).
+<p align="center">
+  <img src="docs/images/encoding-paths.en-US.svg" alt="Choose Intel Arc for same-adapter encoding or an Intel integrated GPU for cross-adapter encoding, with one shared VPL backend" width="900">
+</p>
 
-| Dependency | Linkage / Usage | Upstream License | Compatibility with GPL-2.0-or-later |
-|---|---|---|---|
-| `OBS::libobs` (OBS Studio 33+) | Dynamic link (`obs.lib` / `obs.dll`) | GPL-2.0-or-later | Compatible (governs plugin distribution license) |
-| `intel/libvpl` (VPL 2.x dispatcher) | Static link (`vpl.lib`) | MIT | Compatible |
-| Windows SDK (`d3d11`, `dxgi`, `dxguid`, `cfgmgr32`, `advapi32`) | System library link | Windows OS system libraries | Compatible (GPL system library exception) |
-| Intel GPU Driver Runtime (`libmfx64-gen.dll`) | Runtime-loaded from Windows DriverStore by `libvpl` | Proprietary driver component | Not redistributed by this project |
+Choose the encoding GPU directly in OBS, use familiar QSV settings, and switch between the plugin and the built-in encoder whenever you need.
+
+## Getting started
+
+1. Download the Windows x64 plugin ZIP from [Releases](https://github.com/YaoG722/obs-qsv-multiadapter/releases).
+2. Close OBS and extract the ZIP. Copy the entire `obs-qsv-multiadapter` folder to the appropriate plugin directory:
+
+   | OBS installation | Plugin directory |
+   | --- | --- |
+   | Standard | `%ProgramData%\obs-studio\plugins` |
+   | Portable | `plugins` at the OBS root |
+
+3. In OBS, set the color format to NV12 and select an SDR color space under **Settings → Advanced → Video**. Open **Settings → Output**, select **Advanced** output mode, and choose **QuickSync HEVC (GPU Selection)** as the video encoder. Select the desired **Encoding GPU** in Encoder Settings.
+
+<p align="center">
+  <img src="docs/images/encoding-gpu.en-US.png" alt="QuickSync HEVC (GPU Selection) in OBS with Intel UHD Graphics 770 and Intel Arc B580 available in the Encoding GPU list" width="820">
+</p>
+
+See the [user guide](docs/guides/user-guide.md) for video format requirements, encoder settings, streaming and recording configuration, and troubleshooting.
+
+## Compatibility
+
+| | Requirements |
+| --- | --- |
+| Operating system | Windows x64 |
+| OBS Studio | 33 or later |
+| Encoding device | Intel GPU with a VPL 2.x hardware HEVC implementation and compatible drivers |
+| Video format | HEVC Main · 8-bit SDR · NV12 |
+
+Tested with OBS Studio 33.0.3 on Windows 11, using Intel Arc B580 and UHD Graphics 770 for same-adapter and cross-adapter encoding, including recording, Replay Buffer and SRT streaming.
+
+Use an output format or streaming service that supports HEVC. The encoder supports CBR, VBR, CQP and ICQ; on-the-fly bitrate adjustment is not available.
+
+## Under the hood
+
+The plugin uses independent hardware encoding sessions and VPL-managed internal surfaces. On the same GPU, it follows OBS's shared-texture approach with a GPU-side copy into an encoding surface. Across GPUs, it currently uses a staged readback and upload managed by the plugin.
+
+Both paths share the same VPL encoder backend. GPU selection lets you distribute rendering and encoding according to your workload, although cross-adapter frame transfers add overhead. Improving the efficiency of these paths is an ongoing focus of the project.
+
+Read more in the [architecture documentation](docs/architecture.md).
+
+## Documentation & development
+
+- [User guide](docs/guides/user-guide.md) — installation, configuration and troubleshooting
+- [Architecture](docs/architecture.md) — device binding, frame delivery and the encoding backend
+- [Build from source](docs/guides/build-and-test.md) — development and distribution
+- [Documentation index](docs/README.md) — technical reference and research
+- [Contributing](CONTRIBUTING.md) · [Issues](https://github.com/YaoG722/obs-qsv-multiadapter/issues)
+
+## License
+
+[GPL-2.0-or-later](LICENSE). Third-party attribution and licenses are listed in [NOTICE](NOTICE.txt).
