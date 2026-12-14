@@ -1,4 +1,4 @@
-Intel QSV Multi-Adapter for OBS Studio
+OBS QSV Multi-Adapter
 Copyright (c) 2026 obs-qsv-multiadapter contributors
 GPL-2.0-or-later. See LICENSE.txt in the plugin folder or LICENSE in the source.
 This software is provided without warranty.
