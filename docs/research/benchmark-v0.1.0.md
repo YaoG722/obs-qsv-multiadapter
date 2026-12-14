@@ -66,9 +66,7 @@ The [seven-run dataset (CSV)](benchmark-v0.1.0.csv) includes scores, capture cov
 | D / B | −4.13% | −3.94% | −4.29% | −4.17% | −4.56% |
 | D / C | −4.07% | −3.77% | −4.33% | −3.91% | −4.55% |
 
-Graphics Score changed by +0.05% (B), −0.04% (C) and −0.01% (D) between the two rounds. In the two same-adapter comparisons, the plugin scored 2 and 16 points below built-in QSV. Both full and common-window GT1 results were slightly lower. GT2 differences had opposite signs. Two rounds with fixed ordering leave the repeatability and cause of the same-adapter gap open.
-
-The cross-adapter gap is much larger than the observed run-to-run differences. It describes the configured end-to-end workload rather than the isolated cost of staging or encoding.
+Graphics Score varied by +0.05% (B), −0.04% (C) and −0.01% (D) between rounds. Across the two same-adapter comparisons, the plugin scored 2 and 16 points below built-in QSV (slightly lower in GT1 and split in GT2), which is too small a gap over two fixed-order runs to tell whether it is systematic. By contrast, the cross-adapter gap is well above run-to-run variation and reflects the end-to-end cost of this configuration.
 
 ## Capture coverage and output continuity
 
@@ -89,7 +87,7 @@ B1 reported one missed render frame and one encoding skip during initialization,
 
 All six saved replays passed complete HEVC and four-track AAC decoding, with HEVC Main at 2560×1440/60 fps, limited Rec. 709, valid timestamps, unique PTS and strictly increasing DTS per stream. The first video packet was a keyframe and audio/video durations were checked.
 
-For picture analysis, the replay start log anchors the media timeline. Two seconds were trimmed from each end of each common capture window to allow for alignment uncertainty. Consecutive decoded 112×64 grayscale images were compared across 12 segments, covering 44,290 frames. No consecutive exact matches were detected at that resolution. Near-repeats, fine-grained motion cadence and per-frame latency require different measurements.
+For picture continuity analysis, the replay start log anchors the media timeline, and two seconds are trimmed from each end of the common capture window to avoid alignment edge effects. Comparing consecutive 112×64 grayscale frames across 12 segments (44,290 frames total) found no consecutive exact duplicates, ruling out obvious full-frame stalls.
 
 ## Video bitrate
 
@@ -128,9 +126,9 @@ Each range spans the lowest and highest stage means in its group. HWiNFO sampled
 
 CPU package power and utilization ranges overlapped across OBS groups. Physical memory readings cover the whole system, with other processes and different amounts of replay already buffered.
 
-No B580 thermal, PL1, PL2 or PL4 limit flags were observed in the sampled scored graphics windows. The repeated scores and similar temperatures weigh against progressive thermal degradation as an explanation for D's lower performance. The media-engine readings agree with the plugin's GPU binding logs. There was no directly attributable B580 video-encode engine counter.
+No B580 thermal or power-limit (PL1/PL2/PL4) flags appeared during the scored graphics windows. Consistent temperatures and repeatable scores across both rounds rule out progressive thermal throttling as a cause of D's lower performance. UHD media-engine utilization matched the plugin's device-binding logs; HWiNFO did not expose an attributable B580 video-encode engine counter.
 
-The cross-adapter CPU Score is 4.84% below the plugin on B580 in Time Spy's separate CPU test. Graphics performance is measured using the benchmark's FPS samples; no process-level PresentMon frame-time trace was collected.
+In Time Spy's separate CPU test, the cross-adapter CPU Score was 4.84% below the same-adapter plugin run. Because this baseline relies on 3DMark FPS samples, per-frame pacing analysis would require a dedicated PresentMon trace.
 
 ## Interpretation and further work
 

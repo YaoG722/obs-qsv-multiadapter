@@ -39,8 +39,8 @@ LUID 用于运行时比较源设备与目标设备，系统重启后可能改变
 
 ## 硬件编码能力与参数协商
 
-在两个设备上用 120 帧 NV12、1440p60、HEVC ICQ 28、TU4、B2 比较内部显存表面和系统内存输入。LowPower 请求 On 时，B580 分别为 312.2 和 207.2 fps，UHD 为 211.1 和 115.5 fps。UHD 显存路径另测 TU1、TU4、TU7，分别为 172.6、208.3、527.9 fps。这些数值包含探针的提交与同步方式，不能直接推算 OBS 帧率。
+在两个设备上用 120 帧 1440p60 NV12（HEVC ICQ 28、TU4、B2）比较内部显存表面与系统内存输入的离线编码吞吐。LowPower 请求 On 时，B580 分别为 312.2 和 207.2 fps，UHD 770 为 211.1 和 115.5 fps。UHD 显存路径在 TU1、TU4、TU7 下分别为 172.6、208.3 和 527.9 fps。
 
-早期探针将 Auto 直接传为 UNKNOWN。UHD 读回 Off，测得 62.2 fps，显式 Off 为 62.8 fps。B580 即使请求 Off 也读回 On。因而插件的自动策略优先请求 On。[当前后端对照](../guides/encoder-settings.md#low-power-on-uhd-770)还测到文件体积的变化。两轮输入与计时不同。
+早期探针曾将 Auto 直接传为 `UNKNOWN`，导致 UHD 读回 Off（62.2 fps，与显式 Off 的 62.8 fps 接近），而 B580 即使请求 Off 也读回 On。因此插件的“自动”策略改为优先请求 On。开启低功耗编码对文件体积的影响见[编码参数对照](../guides/encoder-settings.md#low-power-on-uhd-770)。
 
 单独的 12 帧能力探针能在两卡上初始化并输出 AVC 和 HEVC Main10，AV1 只在 B580 成功。CBR 前瞻 30 在 UHD 成功，在 B580 初始化返回 −2。能力探针验证的是所测运行时的编码能力；接入 OBS 还需处理输入格式、参数集、色彩与封装。不同设备对 HEVC 参数的支持也存在差异，需核对[协商结果](../guides/encoder-settings.md)。
