@@ -13,7 +13,7 @@ This comparison evaluates the effect of OBS Replay Buffer on Time Spy performanc
 | Render GPU | Intel Arc B580, driver 32.0.101.9261, PCIe 4.0 ×8, Resizable BAR enabled |
 | Alternative encoding GPU | Intel UHD Graphics 770, driver 32.0.101.7095 |
 | OS | Windows 11 x64 26H2, build 26300.10251, hardware-accelerated GPU scheduling (HAGS) enabled |
-| Windows power plan | Balanced, on AC power |
+| Windows power plan | Balanced |
 | Benchmark | 3DMark Time Spy, default settings |
 | OBS | 33.0.3 Portable, elevated, hidden in the system tray |
 | Scene | Single Game Capture source, preview enabled in the saved configuration, no scripts or automatic scene switching |
@@ -28,7 +28,7 @@ This comparison evaluates the effect of OBS Replay Buffer on Time Spy performanc
 | Replay Buffer limits | 18,000 seconds / 9,999 MiB |
 | Monitoring | HWiNFO, approximately 2-second sampling |
 
-The DLL from the v0.1.0 Windows ZIP was built with MSVC 19.44.35230.0. All four plugin runs verified the loaded DLL and device binding. The build, tests and v0.1.0 release are tied to the same source commit. [24cd811a](https://github.com/YaoG722/obs-qsv-multiadapter/commit/24cd811a98fc97b3cfb14ecae913d17063b59f4e)
+The tests use the DLL from the v0.1.0 Windows package, built from [24cd811a](https://github.com/YaoG722/obs-qsv-multiadapter/commit/24cd811a98fc97b3cfb14ecae913d17063b59f4e) with MSVC 19.44.35230.0. DLL identity and device binding were verified in all four plugin runs.
 
 With Normal latency and ICQ, the plugin requested `AsyncDepth=4` and `LookAheadDepth=0`, the latter selecting the implementation default. Low Power Auto requested ON on the first attempt. All four plugin runs read back those same values, along with HEVC Main, ICQ 28, TU4, `GopPicSize=120`, `GopRefDist=3` and `IdrInterval=1`. The official QSV logs confirm texture input, Normal latency, ICQ 28, TU4, a two-second keyframe interval, two requested B frames and a task pool of four. They did not report negotiated AsyncDepth, LookAheadDepth or Low Power.
 
@@ -55,7 +55,7 @@ A is the no-OBS control. B uses the built-in QSV encoder on B580, C uses the plu
 
 The full-test scores and FPS come from the 3DMark result XML. For the common-window columns, the analysis averaged benchmark FPS samples whose timestamps lie in the shared interval for each graphics test, including A at the same offsets. Intervals include the start and exclude the end. A's GT2 workload ended 36 ms before the end of the OBS common window, so its mean uses only the available samples. Across runs and stages, the median interval between FPS samples ranged from 38 to 42 ms. The percentage difference between two groups is `100 × (mean(test) / mean(reference) − 1)`, with equal weight for each run in its group. The calculation uses the displayed three-decimal per-run means for common-window FPS.
 
-The CSV includes the input values for these comparisons, per-run capture and bitrate summaries, and HWiNFO readings averaged over samples from both scored graphics stages. Empty capture and bitrate cells indicate the no-OBS control. The `common_fps_p05` columns use the sample at zero-based index `floor(N / 20)` after sorting the selected FPS samples. [Seven-run data](benchmark-v0.1.0.csv)
+The [seven-run dataset (CSV)](benchmark-v0.1.0.csv) includes scores, capture coverage, bitrate and HWiNFO readings averaged across both graphics stages. Capture and bitrate fields are empty for A. The `gt1_common_fps_p05` and `gt2_common_fps_p05` columns report the fifth percentile of the selected benchmark FPS samples, using zero-based index `floor(N / 20)` after sorting in ascending order. These are not per-frame timing metrics.
 
 | Comparison | Graphics Score | GT1 fps | GT2 fps | Common-window GT1 fps | Common-window GT2 fps |
 |---|---:|---:|---:|---:|---:|
@@ -72,7 +72,7 @@ The cross-adapter gap is much larger than the observed run-to-run differences. I
 
 ## Capture coverage and output continuity
 
-Each scored stage runs from 3DMark's `WORKLOAD_STARTED` to `WORKLOAD_COMPLETED`. Intersecting it with OBS's shared texture capture start and stop events gives each run's coverage. The common window extends from the latest capture start to the earliest end across the six OBS runs, relative to each stage's scored start. Only C2 missed the opening 0.108 seconds of GT2. The full hook log confirmed coverage in B1 after an initial review missed its first hook. A separate launcher attempt failed before a benchmark began.
+Each scored stage runs from 3DMark's `WORKLOAD_STARTED` to `WORKLOAD_COMPLETED`. Intersecting it with OBS's shared texture capture start and stop events gives each run's coverage. The common window extends from the latest capture start to the earliest end across the six OBS runs, relative to each stage's scored start. Only C2 missed the opening 0.108 seconds of GT2. All other runs covered the entire scored interval. One additional launch failed before scoring and is excluded from the seven results.
 
 As a sensitivity check, ending GT2 at A's 73.034 s removes one FPS sample per OBS run. Each run's mean changes by less than 0.011 fps.
 
@@ -82,18 +82,18 @@ As a sensitivity check, ending GT2 at A's 73.034 s removes one FPS sample per OB
 | Common window relative to scored start | 0.000–58.081 s | 0.108–73.070 s |
 | Common effective capture window | 58.081 s | 72.962 s |
 | Coverage, approximately | 100% | 99.84% |
-| OBS missed render frames, all six runs | 0 | 0 |
-| OBS encoding skips, all six runs | 0 | 0 |
+| OBS missed render frames, counter deltas across six runs | 0 | 0 |
+| OBS encoding skips, counter deltas across six runs | 0 | 0 |
 
 B1 reported one missed render frame and one encoding skip during initialization, outside the scored window. The other five OBS runs reported neither over the full session. OBS counters were sampled approximately once a second. Stage deltas use the last sample before the scored start and the last sample at or before completion, with capture coverage checked separately against the hook events.
 
 All six saved replays passed complete HEVC and four-track AAC decoding, with HEVC Main at 2560×1440/60 fps, limited Rec. 709, valid timestamps, unique PTS and strictly increasing DTS per stream. The first video packet was a keyframe and audio/video durations were checked.
 
-For picture analysis, the replay start log anchors the media timeline. Two seconds were trimmed from each end of each common capture window to allow for alignment uncertainty. Consecutive decoded 112×64 grayscale images were compared across 12 segments, covering 44,290 frames. There were zero consecutive exact matches at that resolution. Fine-grained motion cadence and per-frame latency require different measurements.
+For picture analysis, the replay start log anchors the media timeline. Two seconds were trimmed from each end of each common capture window to allow for alignment uncertainty. Consecutive decoded 112×64 grayscale images were compared across 12 segments, covering 44,290 frames. No consecutive exact matches were detected at that resolution. Near-repeats, fine-grained motion cadence and per-frame latency require different measurements.
 
 ## Video bitrate
 
-Bitrates are video-only. For each matched clip, the analysis sums video packet bytes whose PTS falls within the trimmed interval and divides by its duration, converting to megabits per second. Matching these segments reduces the effect of different amounts of time spent waiting in the replay buffer.
+Clip video bitrate is calculated from video packet bytes with PTS inside the trimmed interval, divided by the interval duration and converted to megabits per second. Matching graphics-test segments reduces the influence of waiting time in the replay buffer.
 
 | Run | GT1 (Mbps) | GT2 (Mbps) | Whole replay (Mbps) |
 |---|---:|---:|---:|
@@ -107,7 +107,7 @@ Bitrates are video-only. For each matched clip, the analysis sums video packet b
 | C mean (matched clips) | 3.442 | 11.658 | — |
 | D mean (matched clips) | 10.104 | 21.122 | — |
 
-The plugin on B580 differs from built-in QSV by +0.73% in GT1 and −0.09% in GT2. At ICQ 28, UHD 770 produces approximately 2.94 and 1.81 times the bitrate of the plugin on B580 in GT1 and GT2 respectively. These are not quality-matched comparisons. Higher bitrate is not itself a measure of higher or lower encoding efficiency.
+The plugin on B580 differs from built-in QSV by +0.73% in GT1 and −0.09% in GT2. At ICQ 28, UHD 770 produces approximately 2.94 and 1.81 times the bitrate of the plugin on B580 in GT1 and GT2 respectively. The experiment uses equal ICQ settings rather than matched visual quality.
 
 The [rate-control study](../guides/rate-control.md) includes identical-input encoding comparisons, quality measurements and replay capacity estimates.
 
@@ -130,14 +130,14 @@ CPU package power and utilization ranges overlapped across OBS groups. Physical 
 
 No B580 thermal, PL1, PL2 or PL4 limit flags were observed in the sampled scored graphics windows. The repeated scores and similar temperatures weigh against progressive thermal degradation as an explanation for D's lower performance. The media-engine readings agree with the plugin's GPU binding logs. There was no directly attributable B580 video-encode engine counter.
 
-The cross-adapter CPU Score is 4.84% below the plugin on B580. CPU Score measures a separate benchmark stage, and its lower value does not identify the cause of the graphics gap. No attributable PresentMon per-frame trace was collected. Benchmark FPS samples cannot establish tail frame latency.
+The cross-adapter CPU Score is 4.84% below the plugin on B580 in Time Spy's separate CPU test. Graphics performance is measured using the benchmark's FPS samples; no process-level PresentMon frame-time trace was collected.
 
 ## Interpretation and further work
 
-On this system, running OBS with built-in QSV or the plugin's same-adapter texture path reduces Graphics Score by about 2.6% relative to the no-OBS control. This includes capture, composition, replay buffering and encoding. The small same-adapter deficit warrants further study to separate implementation costs from run-to-run variation.
+In this configuration, both built-in QSV and the plugin's same-adapter path reduce Graphics Score by about 2.6% relative to the no-OBS control, including capture, composition, replay buffering and encoding. The two same-adapter implementations perform similarly, with a mean Graphics Score difference of 0.06% whose origin remains open.
 
-Using UHD 770 instead of B580 increases the measured end-to-end graphics cost by about 4.1% relative to built-in QSV on B580. At the same time, the encoding GPU, transfer path and actual bitrate change. Isolating source readback, synchronization, target surface upload, encoder work and shared-system-resource contention requires additional controls. Both plugin paths sustained the configured output without render misses or encoding skips in the scored graphics windows.
+Graphics Score with cross-adapter encoding on UHD 770 is 4.13% lower than with built-in QSV on B580. At the same time, the encoding GPU, transfer path and actual bitrate change. Isolating source readback, synchronization, target surface upload, encoder work and shared-system-resource contention requires additional controls. Both plugin paths sustained normal frame delivery and encoding during the graphics tests.
 
-Earlier tests used different capture coverage and metrics. The early staging prototype's 4.10% Graphics Score gap and the production candidate's 2.58% common-window GT1 gap therefore cannot be subtracted to estimate a performance change. [Texture-input study](texture-input.md) · [Cross-adapter study](cross-adapter.md)
+Earlier performance measurements and capture coverage are documented in the [texture-input study](texture-input.md) and [cross-adapter study](cross-adapter.md). This comparison establishes a common release baseline for both paths.
 
-Future same-adapter work can alternate run order and hold the encoding GPU and effective settings fixed, then profile surface acquisition, synchronization and encoder submission separately to look for costs that can be removed. The goal is to close a repeatable gap and improve on the built-in encoder where the workload permits. Cross-adapter work can use separate controls for transfer and encoder costs. [Ongoing research](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3)
+Same-adapter optimization aims to match or surpass built-in QSV performance while preserving output quality and stability. Alternating run order and holding the encoding GPU and effective settings fixed allows separate profiling of surface acquisition, synchronization and encoder submission. Cross-adapter studies can isolate transfer and encoder costs. See [ongoing research](https://github.com/YaoG722/obs-qsv-multiadapter/issues/3).
