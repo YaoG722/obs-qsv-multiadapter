@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="444" viewBox="0 0 960 444" role="img" aria-labelledby="title desc">
   <title id="title">Intel 多 GPU 编码路径</title>
-  <desc id="desc">示例：Arc 负责 OBS 渲染。同卡编码直接在 Arc GPU 显存内复制纹理；跨卡编码经系统内存 Staging 读回并上传至 Intel 核显。两条路径共用统一的 Intel VPL 2.x 编码后端。</desc>
+  <desc id="desc">示例：Arc 负责 OBS 渲染。同卡编码通过 GPU 内纹理复制写入本卡编码表面；跨卡编码经系统内存 Staging 读回并上传至 Intel 核显目标编码表面。两条路径共用统一的 Intel VPL 2.x 编码后端。</desc>
   <defs>
     <marker id="arrow-same" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
       <path d="M0 1L9 5L0 9Z" fill="#60a5fa"/>
@@ -44,8 +44,6 @@
       <path d="M8 0V4M13 0V4M18 0V4M8 22V26M13 22V26M18 22V26M0 8H4M0 13H4M0 18H4M22 8H26M22 13H26M22 18H26"/>
     </g>
     <text x="88" y="103" font-size="18" font-weight="600" fill="#eff6ff">Intel Arc 独显</text>
-    <rect x="336" y="85" width="96" height="24" rx="12" fill="#1e3250" stroke="#3b5a8a"/>
-    <text x="384" y="101.5" text-anchor="middle" font-size="12.5" font-weight="500" fill="#93c5fd">渲染端 dGPU</text>
 
     <!-- Renderer box inside Arc -->
     <rect x="52" y="122" width="380" height="72" rx="10" fill="#213148" stroke="#5d7494"/>
@@ -54,19 +52,19 @@
       <path d="M14 20V27M7 27H21"/>
     </g>
     <text x="116" y="152" font-size="17.5" font-weight="600" fill="#f8fafc">游戏与 OBS 渲染</text>
-    <text x="116" y="175" font-size="14" fill="#9fb5d0">生成 OBS NV12 共享纹理</text>
+    <text x="116" y="175" font-size="14" fill="#9fb5d0">OBS NV12 共享纹理</text>
 
     <!-- Same-adapter route (stays inside Arc) -->
     <path d="M90 194V268" fill="none" stroke="#60a5fa" stroke-width="2.5" marker-end="url(#arrow-same)"/>
     <text x="112" y="226" font-size="15.5" font-weight="600" fill="#93c5fd">同卡编码</text>
-    <text x="112" y="248" font-size="13.5" fill="#b4c8e4">GPU 内纹理复制 · 留在当前显存</text>
+    <text x="112" y="248" font-size="13.5" fill="#b4c8e4">GPU 内纹理复制</text>
 
     <!-- Arc Encoder box -->
     <rect x="52" y="272" width="380" height="66" rx="10" fill="url(#enc-blue)" stroke="#60a5fa" stroke-width="1.5"/>
     <text x="242" y="301" text-anchor="middle" font-size="17.5" font-weight="600" fill="#eff6ff">HEVC 硬件编码</text>
-    <text x="242" y="323" text-anchor="middle" font-size="13" fill="#bfdbfe">独立 VPL 会话 · 写入本卡编码表面</text>
+    <text x="242" y="323" text-anchor="middle" font-size="13" fill="#bfdbfe">独立 VPL 会话 · 本卡编码表面</text>
 
-    <!-- TOP-RIGHT: System Memory / Staging Transfer Bridge (outside both GPUs) -->
+    <!-- TOP-RIGHT: System Memory Staging Transfer Bridge (outside both GPUs) -->
     <rect x="508" y="66" width="420" height="128" rx="14" fill="#10252a" stroke="#2e7d78" stroke-width="1.3" stroke-dasharray="6 4"/>
     <!-- Transfer icon -->
     <g fill="none" stroke="#5eead4" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" transform="translate(528, 86)">
@@ -74,13 +72,12 @@
       <path d="M20 17H2M7 12L2 17L7 22"/>
     </g>
     <text x="562" y="103" font-size="17.5" font-weight="600" fill="#ccfbf1">跨卡传输 · Staging</text>
-    <rect x="794" y="85" width="114" height="24" rx="12" fill="#15383c" stroke="#2f746f"/>
-    <text x="851" y="101.5" text-anchor="middle" font-size="12.5" font-weight="500" fill="#5eead4">系统内存 / PCIe</text>
+    <rect x="830" y="85" width="78" height="24" rx="12" fill="#15383c" stroke="#2f746f"/>
+    <text x="869" y="101.5" text-anchor="middle" font-size="12.5" font-weight="500" fill="#5eead4">系统内存</text>
 
     <!-- Staging inner block -->
     <rect x="528" y="122" width="380" height="54" rx="9" fill="#15353a" stroke="#3f968f"/>
-    <text x="718" y="146" text-anchor="middle" font-size="15.5" font-weight="600" fill="#e6fffb">NV12 帧读回与上传</text>
-    <text x="718" y="166" text-anchor="middle" font-size="13" fill="#99d6cf">插件管理的 Staging 跨卡中转</text>
+    <text x="718" y="155" text-anchor="middle" font-size="16" font-weight="600" fill="#e6fffb">NV12 帧读回与上传</text>
 
     <!-- Cross-adapter horizontal arrow (drawn above borders for crisp edge) -->
     <path d="M432 152H504" fill="none" stroke="#2dd4bf" stroke-width="2.5" marker-end="url(#arrow-cross)"/>
@@ -98,13 +95,11 @@
       <path d="M8 0V4M13 0V4M18 0V4M8 22V26M13 22V26M18 22V26M0 8H4M0 13H4M0 18H4M22 8H26M22 13H26M22 18H26"/>
     </g>
     <text x="564" y="261" font-size="18" font-weight="600" fill="#eff6ff">Intel 核显</text>
-    <rect x="812" y="243" width="96" height="24" rx="12" fill="#15383c" stroke="#2f746f"/>
-    <text x="860" y="259.5" text-anchor="middle" font-size="12.5" font-weight="500" fill="#5eead4">编码端 iGPU</text>
 
     <!-- iGPU Encoder box (aligned bottom with Arc encoder) -->
     <rect x="528" y="276" width="380" height="62" rx="10" fill="url(#enc-teal)" stroke="#2dd4bf" stroke-width="1.5"/>
     <text x="718" y="303" text-anchor="middle" font-size="17.5" font-weight="600" fill="#ecfeff">HEVC 硬件编码</text>
-    <text x="718" y="324" text-anchor="middle" font-size="13" fill="#a7f3d0">独立 VPL 会话 · 独立于独显渲染管线</text>
+    <text x="718" y="324" text-anchor="middle" font-size="13" fill="#a7f3d0">独立 VPL 会话 · 目标编码表面</text>
 
     <!-- Footer bar -->
     <rect x="32" y="378" width="896" height="44" rx="10" fill="#182436" stroke="#3b4d66"/>
