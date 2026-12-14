@@ -1,7 +1,9 @@
-# ADR 0003 · 将已测 Staging 作为首个跨卡生产版本的基础
+# ADR 0003 · 跨卡使用单槽延迟交付
 
-**状态已接受，生产基线 `34ed8af` 于 2026-12-13 通过维护者验收。** 维护者确认以已测 Staging 为首个正式跨卡实现的基础，统一入口见 ADR 0004。实现、工程验证和实际使用验收由生产 Change 跟踪。冻结研究件与候选件各自保留产物身份。[工程复审](../research/cross-adapter/10-staging-baseline-review.md) · [统一入口](0004-hevc-entry.md) · [候选验证](../research/cross-adapter/production-candidate.md)
+已采用，见[跨卡实现](https://github.com/YaoG722/obs-qsv-multiadapter/pull/6)和[统一入口](0004-hevc-entry.md)。
 
-UHD 直接打开 B580 的 OBS 风格 D3D11 handle 在双卡探针中失败。同一源适配器上的 reader 可以打开该资源，复制到 staging 后再交目标 GPU。冻结研究件 `82b4d12` 使用固定单槽、延后一帧、目标原生表面上传，在 B580 → UHD 的单次完整负载配对中产出了可解码的回放，两段图形窗口均无 render/output skip。相对官方 B580 图形分下降 4.10%；测试同时改变了编码硬件、传输和实际 ICQ 工作点。[调度对照、有效参数与成绩包](../research/cross-adapter/09-cross-adapter-delivery.md)
+UHD 770 无法直接打开 B580 的 OBS 风格共享纹理。普通帧交付又曾在高负载下阻塞渲染。采用源适配器上的独立 D3D11 设备复制到一个 staging 资源，下一次回调消费。目标端优先使用原生整面上传，布局需要补边时逐平面填充。创建实例时先用临时纹理准备上传，减少首次填充期间的画面损失。
 
-维护者认为录像连续性与可接受的实际代价已足以继续完善这条路径。生产基线保留单槽方案。D3D12 共享 buffer/纹理、跨卡 fence、两端 API 衔接及 VPL import 可以独立研究。首帧上传的长尾、停止尾部、布局边界与真实回放流程影响生产取舍。若另一条路径在同目标、同输入和有效参数下能改善这些代价，保留冻结样本用于复核。[研究证据与未验证范围](../research/cross-adapter/10-staging-baseline-review.md)
+[调度对照](../research/cross-adapter.md)表明，立即映射会增加回调占用，多槽队列可能累积延迟。单槽的代价是停止时保留一份尚未交付的源输入，驱动阻塞时间仍无严格上界。
+
+如果其他路径能在相同目标、输入、有效参数下改善等待或整机开销，可重新比较。D3D12 共享资源还需要解决两端互操作与同步，VPL 导入需要证明资源可访问。比较时同时检查动态内容、正常停止和重启。

@@ -19,7 +19,7 @@ Reproducible local verification harnesses for `obs-qsv-multiadapter` on Windows 
 
 ## Running Verification Suites
 
-The current production candidate registers only `obs_qsv_ma_hevc_texture`. The backend plane-input tests remain useful independently. Historical Raw result sets describe their frozen versions. Long-duration soaks and whole-machine/game benchmarks require maintainer coordination.
+The plugin registers only `obs_qsv_ma_hevc_texture`. The backend plane-input tests remain useful independently. Historical Raw result sets describe their frozen versions. Long-duration soaks and whole-machine/game benchmarks require maintainer coordination.
 
 The E2E runner records the loaded plugin path and SHA-256 in `loaded-plugin.json`, and retains `obs.log` and local wall-clock start request times in `start-requests.json`. `--adapter-key` explicitly selects the target GPU. An unset key uses the identified render GPU. `--output-width` and `--output-height` set the requested output. Verification expects the actual OBS main-mix alignment (width down to 4, height down to 2).
 
@@ -87,9 +87,29 @@ This opt-in hardware executable exercises 24 dynamic NV12 frames at 2560×1440, 
 ## Full Smart Replay Mover fixture
 
 ```powershell
-python tests/integration/run_smart_replay_mover.py --script _sandbox/baseline-review/upstream.lua --adapter-key <persistent-key> --out-dir _sandbox/test-out/mover
+python tests/integration/run_smart_replay_mover.py --script _sandbox/tools/mover.lua --adapter-key <persistent-key> --out-dir _sandbox/test-out/mover
 ```
 
-Supply the upstream v2.21.1 Lua script whose identity is recorded in the candidate report. The fixture loads that full script and the event-only observer, uses sandbox source/destination folders, and performs two saves/moves/restarts. It verifies actual module identity, the script's active-buffer confirmations, event order, absence of retry/safety timeout, four AAC tracks, full decode and strict dynamic frame markers. It retains result JSON, OBS log, resources and moved media. Notifications, sound, thumbnails, application detection and auto-start are disabled. The script's update-check temporary files are redirected inside the fixture directory.
+Save the [upstream v2.21.1 Lua script](https://github.com/SlonickLab/Smart-Replay-Mover/blob/c81aa4465d71eb9bf54b97774ac3abad62c05d09/Smart%20Replay%20Mover.lua) as `_sandbox/tools/mover.lua` before running the command. The fixture loads that full script and the event-only observer, uses sandbox source/destination folders, and performs two saves/moves/restarts. It verifies actual module identity, the script's active-buffer confirmations, event order, absence of retry/safety timeout, four AAC tracks, full decode and strict dynamic frame markers. It retains result JSON, OBS log, resources and moved media. Notifications, sound, thumbnails, application detection and auto-start are disabled. The script's update-check temporary files are redirected inside the fixture directory.
 
-The short fixture uses 18000 seconds / 9999 MiB configuration with small saved files. Near-capacity files, prolonged operation and the maintainer's game workload remain separate verification scopes. Results and the preparation-control reproducer are in the [candidate report](../../docs/research/cross-adapter/production-candidate.md).
+The short fixture uses 18000 seconds / 9999 MiB limits with small files. See [replay events and resource controls](../../docs/research/output-lifecycle.md) and [startup crossover](../../experiments/cross-adapter/README.md#scheduling-controls).
+
+## Local HEVC streaming
+
+Use a fresh Portable profile and a moving synthetic source. Start an SRT receiver with a build of FFmpeg that supports SRT. From the repository root, choose an unused loopback port and a new output filename.
+
+```powershell
+_sandbox/tools/ffmpeg/ffmpeg.exe -n -f data -i "srt://127.0.0.1:19052?mode=listener" -map 0 -c copy -f data _sandbox/received.ts
+```
+
+In Settings → Stream select Custom and enter `srt://127.0.0.1:19052` with an empty key. In Advanced Output → Streaming choose QuickSync HEVC (GPU Selection), CBR 5000 Kbps, TU4, B3, Normal, Auto and a two-second keyframe interval. Stream a 1440p60 NV12 Rec. 709 scene for about twelve seconds. Stop in OBS and confirm the output becomes inactive. Restart the listener for each GPU.
+
+```powershell
+_sandbox/tools/ffmpeg/ffprobe.exe -v error -select_streams v:0 -show_streams -show_packets -of json _sandbox/received.ts
+_sandbox/tools/ffmpeg/ffmpeg.exe -v error -xerror -i _sandbox/received.ts -map 0:v -f null -
+_sandbox/tools/ffmpeg/ffmpeg.exe -v info -i _sandbox/received.ts -map 0:v -c copy -bsf:v trace_headers -f null - 2>&1 | Select-String 'nal_unit_type'
+```
+
+The listener copies the MPEG-TS bytes without remuxing. FFmpeg can report an input I/O error on sender disconnect. Check the saved stream separately. Confirm HEVC Main, increasing DTS, display-order PTS spacing and VPS/SPS/PPS at successive IDRs. At 60 fps expect 1500 ticks per frame on the 90 kHz clock and an IDR every 120 frames. Inspect the final reordered group separately. Compare OBS render and encoding lag with SRT drops and received content. These counters measure different events.
+
+[OBS filters the Advanced list](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/frontend/settings/OBSBasicSettings_Stream.cpp#L1653-L1725) using the service or protocol output codecs. The [custom service](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/plugins/rtmp-services/rtmp-custom.c#L112-L143) selects SRT by URL and enables repeated headers. The [MPEG-TS output](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/plugins/obs-ffmpeg/obs-ffmpeg-mpegts.c) accepts HEVC. Check `Ready on` for binding, delivery and repeat_headers, then compare the negotiated parameters with the [encoder mapping](../../docs/guides/encoder-settings.md).

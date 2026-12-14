@@ -1,12 +1,12 @@
 ---
 name: Feature request
-about: Describe a recording workflow you want to improve
+about: Suggest an encoder feature or improvement for OBS
 ---
 
-### What would you like to do in OBS?
+### Proposed improvement
 
 Describe your setup and where the current workflow falls short.
 
-### What would help?
+### Use case
 
 Include any workaround you use today and what would make the proposed change useful.

@@ -43,7 +43,10 @@ def build(root, obs, revision):
     for key in ("CL", "_CL_", "LINK", "_LINK_", "ONEVPL_API_HEADER_DIRECTORY"):
         if os.environ.get(key):
             raise RuntimeError(f"Unset {key} before building")
-    env = dict(os.environ, CL=f'/experimental:deterministic "/pathmap:{root}=."')
+    # MSVC 19.44's legacy lambda names still depend on the absolute source path.
+    env = dict(os.environ, CL=f'/Zc:lambda /experimental:deterministic "/pathmap:{root}=."')
+    print(f"MSVC tools {os.environ.get('VCToolsVersion', 'unknown')}, "
+          f"Windows SDK {os.environ.get('WindowsSDKVersion', 'unknown')}", flush=True)
 
     def run(*args):
         subprocess.run(args, check=True, cwd=root, env=env)
@@ -58,6 +61,7 @@ def build(root, obs, revision):
     run("lib", "/nologo", "/machine:x64", "/def:_sandbox/imports/obs.def",
         "/out:_sandbox/imports/obs.lib")
     run("cmake", "--preset", "windows-release", "-DCMAKE_MODULE_LINKER_FLAGS=/Brepro",
+        "-DINSTALL_LIB=OFF",  # Only link the dispatcher, skip libvpl's CRT installation rules.
         f"-DPython3_EXECUTABLE={sys.executable}", f"-DQSV_MA_REVISION={revision}")
     run("cmake", "--build", "--preset", "windows-release", "-j", "5")
     run("ctest", "--preset", "windows-release", "--no-tests=error")

@@ -17,7 +17,7 @@ cmake --build --preset windows-release
 ctest --preset windows-release
 ```
 
-The preset uses a fresh `_sandbox/build-release/` directory and leaves the
+The preset uses the `_sandbox/build-release/` directory and leaves the
 compiler's standard optimized Release flags in effect. Record the compiler,
 SDK, dependency revisions, preset, and built DLL SHA-256 with any performance
 measurement. Do not reuse a build directory after changing configurations or
@@ -27,13 +27,27 @@ Built OBS 33 plugin package is staged under the selected build directory, for ex
 
 ## Check a Portable recording
 
-Use Settings → Output → Advanced → Recording. The plugin provides one multi-adapter HEVC encoder under `obs_qsv_ma_hevc_texture`. Select the intended Intel GPU, NV12, 8-bit SDR and either the output size or GPU rescaling. An initial unset selection uses the identified HEVC-capable render GPU. A saved selection is resolved explicitly. Inspect the selected device and rate-control mode after saving and reopening the profile. Earlier frozen builds retain their historical entries for reproducing the corresponding experiments.
+Use Settings → Output → Advanced → Recording. The plugin provides one multi-adapter HEVC encoder under `obs_qsv_ma_hevc_texture`. Select the intended Intel GPU, NV12, 8-bit SDR and either the output size or GPU rescaling. An initial unset selection uses the identified HEVC-capable render GPU. A saved selection is resolved explicitly. Inspect the selected device and rate-control mode after saving and reopening the profile.
 
-Confirm the loaded module path and DLL SHA-256 against the build under test. In the OBS log check the actual input mode, selected target, render adapter, binding result and negotiated parameters. A process can find an older plugin in another directory. The experimental cross-adapter DLL has its own build procedure and encoder identity. [Cross-adapter reproduction](../research/cross-adapter/09-cross-adapter-delivery.md)
+Confirm the loaded DLL path and SHA-256 against the build under test. Check the render adapter, selected device, binding, actual delivery path and negotiated settings in the OBS log. Another plugin folder can contain a different build.
 
-For Hybrid MP4 and four-track native replay, verify a recording and a saved replay separately. Check HEVC decode through the last packet, monotonic DTS per track and audio durations. For a shared encoder, check that the remaining output continues after stopping one. A restart after save is complete when the next buffer is active and can save another file. The candidate has passed two short representative saves, moves and event-driven restarts using the full Smart Replay Mover script. Large files near the configured capacity and prolonged daily use still require their own verification. [Candidate evidence](../research/cross-adapter/production-candidate.md) [Portable commands and checks](../../tests/integration/README.md) · [Frontend replay experiment](../research/cross-adapter/09-cross-adapter-delivery.md#frontend-replay-events-on-the-frozen-cross-adapter-dll)
+For Hybrid MP4 and four-track replay, check a recording and a saved replay separately. Verify full decode, increasing DTS on each track and audio durations. Stop one shared output and check that the other continues to receive frames. After a replay restart, verify the next save. See the [Portable test instructions](../../tests/integration/README.md) for recording, streaming and replay checks.
 
 ## Distribution
+
+### Release toolchain
+
+Use the latest serviced MSVC v143 **14.44** x64 tools (VS 2022 17.14 family) for 0.1.0 packages. This matches the linker generation of OBS 33.0.3. Visual Studio Installer offers this component alongside newer toolsets. In a fresh Command Prompt, run `VC\Auxiliary\Build\vcvars64.bat -vcvars_ver=14.44` from the Visual Studio installation directory, then start PowerShell in that session and return to the source root. Check that CMake identifies MSVC 19.44 and the DLL reports linker 14.44. Ordinary development builds can use newer MSVC versions.
+
+Keep the exact compiler and linker builds, Windows SDK, CMake and Ninja versions with the release checksums. To compare bytes, use the same tools and flags and extract the companion source ZIP to a different directory. Repeat this check after toolset updates.
+
+### Windows runtime
+
+OBS supplies obs.dll. D3D11, DXGI and UCRT come from Windows. The plugin statically links the VPL dispatcher, which loads the hardware implementation supplied by the Intel graphics driver.
+
+Compare the [OBS 33.0.3 x64 installer and ZIP](https://github.com/obsproject/obs-studio/releases/tag/33.0.3) with the built DLL using `dumpbin /headers /dependents`. The official obs64.exe and obs-qsv11.dll report linker 14.44. Both import MSVCP140, VCRUNTIME140 and VCRUNTIME140_1, as does the plugin. The installer contains VC_redist.x64.exe 14.40.33810.0. The ZIP contains no private copies. OBS checks [MSVCP140 minor version 40 at startup](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/frontend/obs-main.cpp#L831-L847) and its [updater](https://github.com/obsproject/obs-studio/blob/f2aa9ce69caa7239ef26660b5889de4f53d9880e/frontend/updater/updater.cpp#L86-L110) uses the same threshold to decide whether to download and install an update.
+
+[Microsoft requires](https://learn.microsoft.com/en-us/cpp/porting/binary-compat-2015-2017) a shared x64 v14 redistributable at least as recent as the newest component's build tools. The 14.40 runtime in the OBS installer predates 14.44, so a system with only that runtime needs an update for supported use. A matching or newer system runtime already covers both. Recheck when changing toolsets. To examine loader dependencies, compare the named imports from each DLL with the exports of the corresponding x64 runtime. A complete match alone cannot establish runtime compatibility.
 
 ### Build local review assets
 
@@ -48,7 +62,7 @@ From Git the script exports the exact HEAD and pinned dependency files, generate
 
 With Python 3.10+, CTest includes the [packaging tests](../../tests/test_packaging.py). Run them separately with `python -B tests/test_packaging.py` to check manifest validation, failed builds and overwrite protection without building a candidate.
 
-The package build uses MSVC 19.52, /experimental:deterministic, a source-root path mapping and /Brepro at link time to control compiler-generated names and PE timestamps. Use the same compiler, SDK and flags for byte comparisons. ZIP timestamps can vary. Run the hardware and Portable checks on the extracted Windows package before publication.
+The package script uses `/experimental:deterministic` and `/pathmap` to normalize source paths and `/Brepro` at link time to replace PE timestamps. It enables [`/Zc:lambda`](https://learn.microsoft.com/en-us/cpp/build/reference/zc-lambda) because the legacy MSVC 19.44 lambda processor still generated different names across source roots with path mapping alone. ZIP timestamps can vary. Run the hardware and Portable checks on the extracted Windows package before publication.
 
 ### Manual builds
 

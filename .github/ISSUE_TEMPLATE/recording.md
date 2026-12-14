@@ -1,5 +1,5 @@
 ---
-name: Recording or Replay Buffer problem
+name: Encoder or output problem
 about: Report an encoder, compatibility or installation problem
 ---
 
@@ -9,7 +9,7 @@ What did you expect? Include the first error message, if any.
 
 ### How can we reproduce it?
 
-List the steps. Does it happen with recording, Replay Buffer, or both running together?
+List the steps. Does it happen with streaming, recording, Replay Buffer or a combination?
 
 ### Setup
 
@@ -17,7 +17,7 @@ List the steps. Does it happen with recording, Replay Buffer, or both running to
 - GPU models and driver versions
 - OBS rendering GPU and selected Encoding GPU
 - Resolution, frame rate, color format, color space and output rescaling
-- Recording format, rate control, quality or bitrate and any other changed settings
+- Streaming protocol or recording format, rate control, quality or bitrate and any other changed settings
 
 ### Relevant OBS log lines
 
