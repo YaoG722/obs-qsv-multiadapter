@@ -38,7 +38,7 @@ The GPU list identifies integrated (iGPU) and discrete (dGPU) graphics. PCI addr
 | Output | Where to configure the encoder |
 | --- | --- |
 | Streaming | Choose a service and protocol that accept HEVC under **Settings → Stream**, then select the encoder under **Output → Streaming**. |
-| Recording | **Output → Recording**. Use Standard recording and a HEVC-compatible container, such as Hybrid MP4 or MKV. |
+| Recording | **Output → Recording**. Use Standard recording and an HEVC-compatible container, such as Hybrid MP4 or MKV. |
 | Replay Buffer | Uses the recording encoder. If recording is set to use the stream encoder, it uses that encoder instead. |
 
 For streaming, follow your service's bitrate and keyframe interval requirements. The plugin does not support OBS's dynamic bitrate adjustment. For information on configuring OBS outputs themselves, see the [OBS Knowledge Base](https://obsproject.com/kb/).

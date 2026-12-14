@@ -79,7 +79,7 @@ GPU 列表中的 iGPU 表示核显，dGPU 表示独显。PCI 地址可用于区�
 
 **找不到插件编码器。** 检查输出模式是否为高级，以及所选输出是否支持 HEVC。确认插件文件夹没有多套一层同名目录。重启 OBS 后，可在当前日志中搜索 `Loading obs-qsv-multiadapter`。
 
-**插件加载失败，提示MSVCP140 或 VCRUNTIME140 缺失或版本过旧。** 安装或更新 [Microsoft Visual C++ v14 运行库（x64）](https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist)，然后重新启动 OBS。
+**插件加载失败，提示 MSVCP140 或 VCRUNTIME140 缺失或版本过旧。** 安装或更新 [Microsoft Visual C++ v14 运行库（x64）](https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist)，然后重新启动 OBS。
 
 **GPU 不可用或编码无法启动。** 检查 Windows 是否识别所选 Intel GPU、驱动是否支持 HEVC 硬件编码，以及 OBS 是否使用 NV12 和 SDR 色彩空间。如果错误涉及纹理输入，可尝试关闭 **重新缩放输出**。
 

@@ -1,6 +1,6 @@
 # ADR 0002 · 同卡使用 OBS 纹理和 VPL 内部表面
 
-**状态：同卡已实施并阶段验收。** P1 通过普通帧和内部显存表面先验证了设备选择、编码和回放。早期规划曾交由官方 QSV 承担同卡纹理编码。空普通帧回调 的负载对照使项目重新选择产品数据路径。[空普通帧回调实验](../research/texture-input.md) · [归档的同卡设计](../../openspec/changes/archive/2026-12-11-same-adapter-texture-input/design.md)
+**状态：同卡已实施并阶段验收。** P1 通过普通帧和内部显存表面先验证了设备选择、编码和回放。早期规划曾交由官方 QSV 承担同卡纹理编码。空普通帧回调的负载对照使项目重新选择产品数据路径。[空普通帧回调实验](../research/texture-input.md) · [归档的同卡设计](../../openspec/changes/archive/2026-12-11-same-adapter-texture-input/design.md)
 
 当 OBS 和编码器属于同一适配器且有活动 NV12 纹理时，由 keyed mutex 界定源纹理的使用期。复制到 VPL 自己分配的表面，允许 OBS 轮换源纹理，同时复用现有异步后端。GetNativeHandle 返回借用对象，其使用期受当前 surface 引用约束。内部表面避免引入外部分配器；与系统内存输入的合成试验只为所测硬件提供依据。[表面探针与所有权](../research/texture-input.md) · [分配方式对照](../research/device-binding.md)
 
